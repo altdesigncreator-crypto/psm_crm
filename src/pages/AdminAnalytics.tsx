@@ -11,7 +11,7 @@ import { useStatusColors } from '@/hooks/useStatusColors';
 import { hasPermission } from '@/lib/permissions';
 import {
   ArrowLeft, BarChart3, TrendingUp, TrendingDown, Users, DollarSign, Target, Activity,
-  FileSpreadsheet, FileText, File as FilePdf, Flame, Sparkles, Building2, Wifi,
+  FileSpreadsheet, FileText, File as FilePdf, Flame, Sparkles, Building2, Wifi, ShieldAlert,
 } from 'lucide-react';
 import {
   Chart as ChartJS, CategoryScale, LinearScale, BarElement, LineElement, PointElement, ArcElement, Title, Tooltip, Legend, Filler,
@@ -22,6 +22,7 @@ import { LEAD_STAGES, type Lead } from '@/types';
 import { enumLabel } from '@/lib/translations';
 import { toast } from 'sonner';
 import { fetchAllRows } from '@/lib/fetchAllRows';
+import { useUnqualifiedEnquiries } from '@/hooks/useUnqualifiedEnquiries';
 import { soldDateOf, soldIn } from '@/lib/soldDate';
 import { buildProjectIndex, countProjects } from '@/lib/projectNames';
 import { usePeriodFilter } from '@/hooks/usePeriodFilter';
@@ -91,7 +92,7 @@ function trailingMonths(n: number): string[] {
 
 export default function AdminAnalytics() {
   const navigate = useNavigate();
-  const { role } = useAuth();
+  const { user, role } = useAuth();
   const { nameOf } = useProfiles();
   const { colors: statusColors } = useStatusColors();
   const [leads, setLeads] = useState<Lead[]>([]);
@@ -100,6 +101,9 @@ export default function AdminAnalytics() {
   const { t, lang } = useTranslation();
   usePageHeader(t('analytics.pageTitle'), t('analytics.subtitle'));
   const { period, setPeriod, isCurrentPeriod, shiftPeriod, periodLabel, matchesPeriod } = usePeriodFilter();
+  // Enquiries confirmed unqualified in the period, counted the way leads are (by when they arrived).
+  const { enquiries: unqualifiedEnquiries } = useUnqualifiedEnquiries(user?.id);
+  const unqualifiedInPeriod = unqualifiedEnquiries.filter((e) => e.status === 'unqualified' && matchesPeriod(e.created_at)).length;
 
   useEffect(() => {
     if (!hasPermission(role, 'reports.kpi')) { setLoading(false); return; }
@@ -400,8 +404,9 @@ export default function AdminAnalytics() {
         </CardContent>
       </Card>
 
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 md:gap-4">
+      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3 md:gap-4">
         <Card className="shadow-card rounded-xl border-0 h-full flex flex-col"><CardContent className="p-4 flex flex-col flex-1"><div className="flex items-center gap-2 mb-2"><div className="w-8 h-8 rounded-lg bg-primary/10 flex items-center justify-center"><Users className="w-4 h-4 text-primary" /></div><p className="text-xs text-muted-foreground">{t('dashboard.totalLeads')}</p></div><p className="text-2xl font-bold text-foreground tabular-nums">{totalLeads}</p></CardContent></Card>
+        <Card className="shadow-card rounded-xl border-0 h-full flex flex-col"><CardContent className="p-4 flex flex-col flex-1"><div className="flex items-center gap-2 mb-2"><div className="w-8 h-8 rounded-lg bg-destructive/10 flex items-center justify-center"><ShieldAlert className="w-4 h-4 text-destructive" /></div><p className="text-xs text-muted-foreground">{t('dashboard.unqualifiedLeads')}</p></div><p className="text-2xl font-bold text-foreground tabular-nums">{unqualifiedInPeriod}</p></CardContent></Card>
         <Card className="shadow-card rounded-xl border-0 h-full flex flex-col"><CardContent className="p-4 flex flex-col flex-1"><div className="flex items-center gap-2 mb-2"><div className="w-8 h-8 rounded-lg bg-success/10 flex items-center justify-center"><Target className="w-4 h-4 text-success" /></div><p className="text-xs text-muted-foreground">{t('analytics.conversion')}</p></div><p className="text-2xl font-bold text-foreground tabular-nums">{conversionRate}%</p></CardContent></Card>
         <Card className="shadow-card rounded-xl border-0 h-full flex flex-col"><CardContent className="p-4 flex flex-col flex-1"><div className="flex items-center gap-2 mb-2"><div className="w-8 h-8 rounded-lg bg-warning/10 flex items-center justify-center"><DollarSign className="w-4 h-4 text-warning" /></div><p className="text-xs text-muted-foreground">{t('analytics.avgDealSize')}</p></div><p className="text-2xl font-bold text-foreground tabular-nums">{avgDealSize.toLocaleString()}</p></CardContent></Card>
         <Card className="shadow-card rounded-xl border-0 h-full flex flex-col"><CardContent className="p-4 flex flex-col flex-1"><div className="flex items-center gap-2 mb-2"><div className="w-8 h-8 rounded-lg bg-info/10 flex items-center justify-center"><TrendingUp className="w-4 h-4 text-info" /></div><p className="text-xs text-muted-foreground">{t('stage.sold')}</p></div><p className="text-2xl font-bold text-foreground tabular-nums">{soldCount}</p></CardContent></Card>

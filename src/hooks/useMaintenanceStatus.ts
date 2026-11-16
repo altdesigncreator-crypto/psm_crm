@@ -4,7 +4,10 @@ import { cacheGet, cacheSet } from '@/lib/localCache';
 import type { MaintenanceSettings } from '@/types';
 
 const CACHE_KEY = 'maintenance_settings';
-const CACHE_TTL_MS = 60 * 60 * 1000;
+// The last known state opens the app instantly; it's re-checked on every
+// launch and kept live over realtime, so a long TTL only removes a
+// network wait from the splash screen.
+const CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 /** Whether the site-wide maintenance gate is currently on — checked before
  * anything else renders (see App.tsx), and kept live via Realtime so an

@@ -19,7 +19,13 @@ const PRECACHE_ASSETS = [
   '/icons/icon-192.png', '/icons/icon-512.png',
   '/icons/icon-maskable-192.png', '/icons/icon-maskable-512.png',
   '/icons/apple-touch-icon.png',
+  // __BUILD_ASSETS__ (the build inserts this release's start-up JS/CSS here)
 ];
+
+// How long a launch waits for a fresh app shell before opening the cached
+// one. Without a cap, a stalled network (weak signal, a VPN reconnecting, a
+// blocked host) held the app on a blank screen until the request failed.
+const NAV_TIMEOUT_MS = 3000;
 
 // No self.skipWaiting() here on purpose. A new version installs in the
 // background and then *waits*; the page sees `registration.waiting`, shows
@@ -61,20 +67,44 @@ self.addEventListener('fetch', (event) => {
   // App shell (HTML) is network-first: serving it cache-first left users
   // running an old build until the cache version bumped — new features
   // simply never appeared. The cache is only an offline fallback now.
+  // It's a single-page app, so every navigation gets the same shell, cached
+  // under /index.html. Fresh when the network answers within
+  // NAV_TIMEOUT_MS; otherwise the cached shell, while the fresh one still
+  // lands in the cache for next time.
   if (request.mode === 'navigate' || url.pathname === '/' || url.pathname === '/index.html') {
+    event.respondWith((async () => {
+      const network = fetch(request).then((response) => {
+        if (response.ok) {
+          const clone = response.clone();
+          caches.open(STATIC_CACHE).then((cache) => cache.put('/index.html', clone));
+        }
+        return response;
+      });
+      const cached = await caches.match('/index.html');
+      if (!cached) return network;
+      const timedOut = new Promise((resolve) => setTimeout(() => resolve(cached), NAV_TIMEOUT_MS));
+      return Promise.race([network.catch(() => cached), timedOut]);
+    })());
+    return;
+  }
+
+  // Build output (/assets/name-<hash>.js|css) never changes under the same
+  // name: cache-first and done. Re-downloading it on every launch only
+  // competed with the requests the user was waiting for.
+  if (url.origin === self.location.origin && url.pathname.startsWith('/assets/')) {
     event.respondWith(
-      fetch(request)
-        .then((response) => {
+      caches.match(request).then((cached) => cached || fetch(request).then((response) => {
+        if (response.ok) {
           const clone = response.clone();
           caches.open(STATIC_CACHE).then((cache) => cache.put(request, clone));
-          return response;
-        })
-        .catch(() => caches.match(request).then((cached) => cached || caches.match('/index.html')))
+        }
+        return response;
+      }))
     );
     return;
   }
 
-  // Hashed build assets are immutable — cache-first is safe for them.
+  // Other static files (icons, images): cached copy now, refreshed in the background.
   if (url.pathname.match(/\.(js|css|png|jpg|jpeg|svg|woff2?|ttf|ico)$/)) {
     event.respondWith(
       caches.match(request).then((cached) => {

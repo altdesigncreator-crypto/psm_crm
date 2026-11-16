@@ -9,7 +9,7 @@ import {
 import { Bar, Line } from 'react-chartjs-2';
 import {
   ArrowLeft, ArrowDownRight, ArrowUpRight, ArrowUpDown, Building2, ChevronRight, FileSpreadsheet, Inbox,
-  Info, Layers, Minus, RefreshCw, Scale, Search, Sparkles, Target, Users, Wifi, ExternalLink, Trophy,
+  Info, Layers, Minus, RefreshCw, Scale, Search, ShieldAlert, Sparkles, Target, Users, Wifi, ExternalLink, Trophy,
 } from 'lucide-react';
 import { supabase } from '@/db/supabase';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -45,7 +45,7 @@ const SERIES = {
   dark: { enquiries: '#3987e5', leads: '#d95926', grid: 'rgba(255,255,255,0.08)', tick: '#9ca3af' },
 };
 
-type SortKey = 'project' | 'enquiries' | 'leads' | 'conversion' | 'sold' | 'revenue' | 'sources' | 'growth';
+type SortKey = 'project' | 'enquiries' | 'leads' | 'unqualified' | 'conversion' | 'sold' | 'revenue' | 'sources' | 'growth';
 type SourceMode = 'leads' | 'enquiries';
 type ReconView = 'projects' | 'overall';
 
@@ -191,6 +191,7 @@ export default function ProjectInsights() {
         case 'project': return labelOf(p.label).toLowerCase();
         case 'enquiries': return p.enquiries;
         case 'leads': return p.leads;
+        case 'unqualified': return p.unqualified;
         case 'conversion': return ratio(p.convertedEnquiries, p.enquiries);
         case 'sold': return p.sold;
         case 'revenue': return p.revenue;
@@ -250,6 +251,7 @@ export default function ProjectInsights() {
         [t('projects.colProject')]: labelOf(p.label),
         [t('projects.colEnquiries')]: p.enquiries,
         [t('projects.colLeads')]: p.leads,
+        [t('projects.colUnqualified')]: p.unqualified,
         [t('projects.colConverted')]: p.convertedEnquiries,
         [t('projects.colConversion')]: `${ratio(p.convertedEnquiries, p.enquiries)}%`,
         [t('projects.colSold')]: p.sold,
@@ -337,10 +339,15 @@ export default function ProjectInsights() {
       </Card>
 
       {/* KPI tiles */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 md:gap-4">
+      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3 md:gap-4">
         <KpiTile icon={<Building2 className="w-4 h-4 text-primary" />} tone="bg-primary/10" label={t('projects.kpiProjects')} value={named.length.toLocaleString()} />
         <KpiTile icon={<Inbox className="w-4 h-4 text-info" />} tone="bg-info/10" label={t('projects.kpiEnquiries')} value={totals.enquiries.toLocaleString()} delta={hasPrev ? pctDelta(totals.enquiries, totals.enquiriesPrev) : undefined} />
         <KpiTile icon={<Users className="w-4 h-4 text-warning" />} tone="bg-warning/10" label={t('projects.kpiLeads')} value={totals.leads.toLocaleString()} delta={hasPrev ? pctDelta(totals.leads, totals.leadsPrev) : undefined} />
+        <KpiTile
+          icon={<ShieldAlert className="w-4 h-4 text-destructive" />} tone="bg-destructive/10" label={t('projects.kpiUnqualified')}
+          value={totals.unqualified.toLocaleString()} delta={hasPrev ? pctDelta(totals.unqualified, totals.unqualifiedPrev) : undefined}
+          hint={totals.enquiries > 0 ? t('projects.unqualifiedShare').replace('{pct}', String(ratio(totals.unqualified, totals.enquiries))) : undefined}
+        />
         <KpiTile icon={<Target className="w-4 h-4 text-success" />} tone="bg-success/10" label={t('projects.kpiConversion')} value={`${ratio(totals.convertedEnquiries, totals.enquiries)}%`} hint={`${totals.convertedEnquiries}/${totals.enquiries}`} />
         <KpiTile icon={<Trophy className="w-4 h-4 text-success" />} tone="bg-success/10" label={t('projects.kpiSold')} value={totals.sold.toLocaleString()} hint={totals.revenue > 0 ? totals.revenue.toLocaleString() : undefined} />
         <KpiTile icon={<Layers className="w-4 h-4 text-primary" />} tone="bg-primary/10" label={t('projects.kpiSources')} value={insights.sources.filter((s) => s.source !== NO_SOURCE).length.toLocaleString()} />
@@ -422,6 +429,7 @@ export default function ProjectInsights() {
                       <SortHeader k="project" align="left" label={t('projects.colProject')} {...{ sortKey, sortAsc, toggleSort }} />
                       <SortHeader k="enquiries" label={t('projects.colEnquiries')} {...{ sortKey, sortAsc, toggleSort }} />
                       <SortHeader k="leads" label={t('projects.colLeads')} {...{ sortKey, sortAsc, toggleSort }} />
+                      <SortHeader k="unqualified" label={t('projects.colUnqualified')} {...{ sortKey, sortAsc, toggleSort }} />
                       <SortHeader k="conversion" label={t('projects.colConversion')} {...{ sortKey, sortAsc, toggleSort }} />
                       <SortHeader k="sold" label={t('projects.colSold')} {...{ sortKey, sortAsc, toggleSort }} />
                       <SortHeader k="revenue" label={t('projects.colRevenue')} {...{ sortKey, sortAsc, toggleSort }} />
@@ -440,6 +448,7 @@ export default function ProjectInsights() {
                         </td>
                         <NumCell value={p.enquiries} />
                         <NumCell value={p.leads} />
+                        <NumCell value={p.unqualified} />
                         <td className="px-3 py-3 text-right tabular-nums">{p.enquiries > 0 ? `${ratio(p.convertedEnquiries, p.enquiries)}%` : '—'}</td>
                         <td className="px-3 py-3 text-right tabular-nums">{p.sold > 0 ? <>{p.sold} <span className="text-muted-foreground text-xs">({ratio(p.sold, p.leads)}%)</span></> : '—'}</td>
                         <td className="px-3 py-3 text-right tabular-nums">{p.revenue > 0 ? p.revenue.toLocaleString() : '—'}</td>
@@ -475,9 +484,9 @@ export default function ProjectInsights() {
                     </div>
                     <div className="grid grid-cols-4 gap-2 mt-2.5">
                       <MiniStat label={t('projects.colEnquiries')} value={p.enquiries} />
-                      <MiniStat label={t('projects.colLeads')} value={p.leads} />
+                      <MiniStat label={t('projects.miniQualified')} value={p.leads} />
+                      <MiniStat label={t('projects.miniUnqualified')} value={p.unqualified} />
                       <MiniStat label={t('projects.colSold')} value={p.sold} />
-                      <MiniStat label={t('projects.colSources')} value={sourceCount(p)} />
                     </div>
                   </button>
                 ))}
@@ -540,7 +549,7 @@ export default function ProjectInsights() {
 }
 
 const SORT_LABEL_KEYS: Record<SortKey, string> = {
-  project: 'projects.colProject', enquiries: 'projects.colEnquiries', leads: 'projects.colLeads',
+  project: 'projects.colProject', enquiries: 'projects.colEnquiries', leads: 'projects.colLeads', unqualified: 'projects.colUnqualified',
   conversion: 'projects.colConversion', sold: 'projects.colSold', revenue: 'projects.colRevenue',
   sources: 'projects.colSources', growth: 'projects.colGrowth',
 };
@@ -787,6 +796,11 @@ function ProjectDetailSheet({ project, open, onOpenChange, palette, hasPrev, per
           <div className="grid grid-cols-2 gap-3">
             <DetailStat label={t('projects.colEnquiries')} value={project.enquiries} delta={hasPrev ? pctDelta(project.enquiries, project.enquiriesPrev) : undefined} swatch={palette.enquiries} />
             <DetailStat label={t('projects.colLeads')} value={project.leads} delta={hasPrev ? pctDelta(project.leads, project.leadsPrev) : undefined} swatch={palette.leads} />
+            <DetailStat
+              label={t('projects.colUnqualified')} value={project.unqualified}
+              delta={hasPrev ? pctDelta(project.unqualified, project.unqualifiedPrev) : undefined}
+              hint={project.enquiries > 0 ? t('projects.unqualifiedShare').replace('{pct}', String(ratio(project.unqualified, project.enquiries))) : undefined}
+            />
             <DetailStat label={t('projects.colConversion')} value={`${ratio(project.convertedEnquiries, project.enquiries)}%`} hint={`${project.convertedEnquiries}/${project.enquiries}`} />
             <DetailStat label={t('projects.colSold')} value={project.sold} hint={project.revenue > 0 ? `${t('projects.colRevenue')}: ${project.revenue.toLocaleString()}` : `${ratio(project.sold, project.leads)}%`} />
           </div>

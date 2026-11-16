@@ -2,51 +2,15 @@ import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import svgr from "vite-plugin-svgr";
 import path from "path";
-import { existsSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { existsSync, readFileSync, writeFileSync } from "fs";
 import { fileURLToPath } from "url";
 
-// maplibre-gl doesn't bundle its Web Worker the normal way (new Worker(new
-// URL(...))) — it ships prebuilt .mjs files and fetches them at runtime, by
-// filename, from wherever its own JS is being served. Excluding it from
-// pre-bundling (below) fixes dev, where Vite then serves it straight out of
-// node_modules alongside these files. A production build has no such
-// fallback — Rollup bundles everything into dist/assets/index-*.js and
-// never emits these as standalone files, so the runtime's requests for them
-// 404 and parcels/other GeoJSON data silently never load (the raster
-// basemap still renders fine, since it doesn't need the worker — same fix
-// already proven in the psm-map project this embeds).
-//
-// Two files are needed: maplibre-gl-worker.mjs is the worker entry, but it
-// itself imports "./maplibre-gl-shared.mjs" — the actual tile-parsing code
-// the worker runs. Copied fresh from node_modules on every build (not
-// committed) so this can't drift from whatever version is installed.
 // One id per production build, shared by the service-worker stamp below and
 // the app bundle (__APP_BUILD_ID__), so Settings → About can show exactly
 // which build a phone is running and support can match it to a deploy.
 const BUILD_TIME = new Date();
 const BUILD_ID = BUILD_TIME.getTime().toString(36);
 const APP_VERSION: string = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")).version;
-
-const MAPLIBRE_RUNTIME_FILES = ["maplibre-gl-worker.mjs", "maplibre-gl-shared.mjs"];
-
-function copyMapLibreWorker(): Plugin {
-  return {
-    name: "copy-maplibre-gl-worker",
-    apply: "build",
-    closeBundle() {
-      const outDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "dist", "assets");
-      mkdirSync(outDir, { recursive: true });
-      for (const file of MAPLIBRE_RUNTIME_FILES) {
-        const src = fileURLToPath(new URL(`./node_modules/maplibre-gl/dist/${file}`, import.meta.url));
-        if (!existsSync(src)) {
-          this.warn(`${file} not found in node_modules — is maplibre-gl installed?`);
-          continue;
-        }
-        copyFileSync(src, path.join(outDir, file));
-      }
-    },
-  };
-}
 
 // public/sw.js's CACHE_VERSION used to be a hand-edited literal ('v106') —
 // easy to forget bumping on a deploy that only touches app code, and the
@@ -78,7 +42,19 @@ function stampServiceWorkerVersion(): Plugin {
       if (stamped === source) {
         this.warn("Could not find CACHE_VERSION in dist/sw.js to stamp — pattern may have changed.");
       }
-      writeFileSync(swPath, stamped);
+      // Precache exactly what index.html loads at start-up (entry JS,
+      // modulepreloads, CSS), so a launch after install needs no network to
+      // draw the app. Lazy page chunks are cached as they're first used.
+      const html = readFileSync(path.join(path.dirname(swPath), "index.html"), "utf8");
+      const startup = Array.from(new Set(html.match(/\/assets\/[^"']+\.(?:js|css)/g) ?? []));
+      const withAssets = stamped.replace(
+        "// __BUILD_ASSETS__ (the build inserts this release's start-up JS/CSS here)",
+        startup.map((a) => `'${a}',`).join(" "),
+      );
+      if (startup.length === 0 || withAssets === stamped) {
+        this.warn("Could not inject start-up assets into dist/sw.js precache list.");
+      }
+      writeFileSync(swPath, withAssets);
     },
   };
 }
@@ -99,7 +75,6 @@ export default defineConfig(({ command }) => ({
         namedExport: "ReactComponent",
       },
     }),
-    copyMapLibreWorker(),
     stampServiceWorkerVersion(),
   ],
   resolve: {
@@ -113,9 +88,6 @@ export default defineConfig(({ command }) => ({
   },
   optimizeDeps: {
     include: ["react", "react-dom", "@radix-ui/react-slider", "xlsx", "jspdf", "jspdf-autotable"],
-    // See copyMapLibreWorker() above for the full story — this half fixes
-    // the same underlying issue for the dev server specifically.
-    exclude: ["maplibre-gl"],
   },
   build: {
     rollupOptions: {

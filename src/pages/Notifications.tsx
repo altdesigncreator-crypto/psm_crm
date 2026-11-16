@@ -15,6 +15,8 @@ const TYPE_STYLES: Record<string, { bg: string; text: string; icon: React.ReactN
   new_enquiry_assigned: { bg: 'bg-primary/10', text: 'text-primary', icon: <Inbox className="w-4 h-4" />, labelKey: 'notifications.type.newEnquiryAssigned' },
   enquiry_accepted: { bg: 'bg-info/10', text: 'text-info', icon: <CheckCircle2 className="w-4 h-4" />, labelKey: 'notifications.type.enquiryAccepted' },
   enquiry_completed: { bg: 'bg-success/10', text: 'text-success', icon: <PartyPopper className="w-4 h-4" />, labelKey: 'notifications.type.enquiryCompleted' },
+  enquiry_unqualified_requested: { bg: 'bg-warning/10', text: 'text-warning', icon: <ShieldAlert className="w-4 h-4" />, labelKey: 'notifications.type.enquiryUnqualifiedRequested' },
+  enquiry_unqualified_reviewed: { bg: 'bg-info/10', text: 'text-info', icon: <ShieldAlert className="w-4 h-4" />, labelKey: 'notifications.type.enquiryUnqualifiedReviewed' },
   followup_reminder: { bg: 'bg-warning/10', text: 'text-warning', icon: <Clock className="w-4 h-4" />, labelKey: 'notifications.type.followupReminder' },
   appointment_reminder: { bg: 'bg-info/10', text: 'text-info', icon: <CalendarDays className="w-4 h-4" />, labelKey: 'notifications.type.appointmentReminder' },
   site_visit_reminder: { bg: 'bg-info/10', text: 'text-info', icon: <CalendarDays className="w-4 h-4" />, labelKey: 'notifications.type.siteVisitReminder' },

@@ -61,8 +61,9 @@ const SplashScreen: React.FC<{ loading: boolean; onFinish?: () => void }> = ({ l
     if (loading || finishedRef.current) return;
     finishedRef.current = true;
     setProgress(100);
-    const fadeTimer = setTimeout(() => setFadeOut(true), 350);
-    const finishTimer = setTimeout(() => onFinishRef.current?.(), 850);
+    // Just long enough to see the bar complete; the app is ready, so don't hold it back.
+    const fadeTimer = setTimeout(() => setFadeOut(true), 120);
+    const finishTimer = setTimeout(() => onFinishRef.current?.(), 420);
     return () => {
       clearTimeout(fadeTimer);
       clearTimeout(finishTimer);
@@ -81,7 +82,7 @@ const SplashScreen: React.FC<{ loading: boolean; onFinish?: () => void }> = ({ l
 
   return (
     <div
-      className={`fixed inset-0 z-[9999] flex flex-col items-center justify-center ${bgClass} transition-opacity duration-500 ${
+      className={`fixed inset-0 z-[9999] flex flex-col items-center justify-center ${bgClass} transition-opacity duration-300 ${
         fadeOut ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
     >

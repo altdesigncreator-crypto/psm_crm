@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useRef, useState, useCallback } from 'react';
-import { supabase } from '@/db/supabase';
+import { peekSessionUserId, supabase } from '@/db/supabase';
 import { isBiometricEnabledFor } from '@/lib/biometricAuth';
 import { cacheGet, cacheSet, cacheClear } from '@/lib/localCache';
 import { setBranchesCache, setDepartmentsCache, type BranchRecord, type DepartmentRecord } from '@/lib/departments';
@@ -89,7 +89,11 @@ async function loadProfile(userId: string): Promise<StaffUser> {
   };
 }
 
-const PROFILE_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+// Long on purpose: the cached profile, roles and org chart let the app open
+// instantly, and every launch re-checks them in the background (a role
+// change or deactivation still lands within seconds). A short TTL only
+// meant "first open of the day waits on the network".
+const PROFILE_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const profileCacheKey = (userId: string) => `profile:${userId}`;
 const teamsCacheKey = (userId: string) => `teams:${userId}`;
 const RBAC_CACHE_KEY = 'rbac-catalog';
@@ -212,15 +216,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let active = true;
-    supabase.auth.getSession().then(({ data }) => {
-      const restoredUserId = data.session?.user.id ?? null;
-      if (
-        restoredUserId
-        && isBiometricEnabledFor(restoredUserId)
-        && sessionStorage.getItem(BIO_UNLOCKED_FLAG) !== restoredUserId
-      ) {
+    const requireBiometric = (userId: string | null) => {
+      if (userId && isBiometricEnabledFor(userId) && sessionStorage.getItem(BIO_UNLOCKED_FLAG) !== userId) {
         setNeedsBiometricUnlock(true);
       }
+    };
+
+    // Fast path: a stored session plus a cached profile opens the app now.
+    // getSession() below can't resolve until an expired access token (1 h
+    // lifetime, so most launches) is refreshed over the network; that
+    // refresh, and the profile re-check, happen in the background. A revoked
+    // session still signs out: getSession/onAuthStateChange report null.
+    const storedUserId = peekSessionUserId();
+    const openedFromCache = !!storedUserId && cacheGet<StaffUser>(profileCacheKey(storedUserId), PROFILE_CACHE_TTL_MS) !== undefined;
+    if (openedFromCache) {
+      requireBiometric(storedUserId);
+      void hydrate(storedUserId);
+      setLoading(false);
+    }
+
+    supabase.auth.getSession().then(({ data }) => {
+      const restoredUserId = data.session?.user.id ?? null;
+      if (openedFromCache && restoredUserId === storedUserId) return;
+      requireBiometric(restoredUserId);
       hydrate(restoredUserId).finally(() => {
         if (active) setLoading(false);
       });

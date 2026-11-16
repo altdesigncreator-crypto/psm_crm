@@ -1,3 +1,4 @@
+import { useUnqualifiedEnquiries } from '@/hooks/useUnqualifiedEnquiries';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { useProfiles } from '@/hooks/useProfiles';
@@ -49,7 +50,7 @@ const avgCommissionText = (k: KpiTotals) => {
 
 export default function KPIBoard() {
   const navigate = useNavigate();
-  const { role } = useAuth();
+  const { user, role } = useAuth();
   const { nameOf } = useProfiles();
   const [leads, setLeads] = useState<KpiLead[]>([]);
   const [loading, setLoading] = useState(true);
@@ -100,6 +101,17 @@ export default function KPIBoard() {
     }),
     [leads, matchesPeriod, deptFilter, teamFilter, teamOf]
   );
+
+  // Each person's enquiries confirmed unqualified in the period (by when
+  // they arrived, like leads). Shown beside their lead count; not ranked on.
+  const { enquiries: unqualifiedEnquiries } = useUnqualifiedEnquiries(user?.id);
+  const unqualifiedByAgent = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const e of unqualifiedEnquiries) {
+      if (e.status === 'unqualified' && matchesPeriod(e.created_at)) m.set(e.assigned_to, (m.get(e.assigned_to) ?? 0) + 1);
+    }
+    return m;
+  }, [unqualifiedEnquiries, matchesPeriod]);
 
   const rankedAgents = useMemo(
     () => rankAgents(kpis.agents, rankBy, (a) => nameOf(a.id)),
@@ -366,7 +378,9 @@ export default function KPIBoard() {
                     <div className={`w-11 h-11 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${idx === 0 ? 'bg-warning text-white' : idx === 1 ? 'bg-muted text-foreground' : idx === 2 ? 'bg-primary/10 text-primary' : 'bg-muted/50 text-muted-foreground'}`}>{idx + 1}</div>
                     <div className="min-w-0 flex-1">
                       <NameLink id={agent.id} name={nameOf(agent.id)} showAvatar={false} className="text-sm font-semibold" />
-                      <p className="text-xs text-muted-foreground tabular-nums">{agent.leads} {t('kpiBoard.leadsWord')} · {agent.sold} {t('kpiBoard.soldWord')}</p>
+                      <p className="text-xs text-muted-foreground tabular-nums">
+                        {agent.leads} {t('kpiBoard.leadsWord')} · {unqualifiedByAgent.get(agent.id) ?? 0} {t('kpiBoard.unqualifiedWord')} · {agent.sold} {t('kpiBoard.soldWord')}
+                      </p>
                     </div>
                     <button type="button" onClick={() => navigate(`/profile/${agent.id}`)} className="md:hidden w-9 h-9 rounded-full bg-primary/10 text-primary flex items-center justify-center active:bg-primary/20 active:scale-95 transition-all shrink-0" aria-label={t('kpiBoard.viewProfile')}><Eye className="w-4 h-4" /></button>
                   </div>

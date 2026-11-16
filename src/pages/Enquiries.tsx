@@ -9,8 +9,11 @@ import { useTeams } from '@/hooks/useTeams';
 import { usePeriodFilter, type Period } from '@/hooks/usePeriodFilter';
 import PeriodFilterBar from '@/components/PeriodFilterBar';
 import {
-  canAssignEnquiry, canActOnEnquiry, canEditEnquiry, canDeleteEnquiry, hasPermission, getRoleLabel, getDepartmentLabel, type CurrentUser,
+  canAssignEnquiry, canActOnEnquiry, canEditEnquiry, canDeleteEnquiry, canReviewUnqualified, hasPermission, getRoleLabel, getDepartmentLabel,
+  type CurrentUser,
 } from '@/lib/permissions';
+import MarkUnqualifiedDialog from '@/components/enquiries/MarkUnqualifiedDialog';
+import ReviewUnqualifiedDialog from '@/components/enquiries/ReviewUnqualifiedDialog';
 import { ENQUIRY_STATUSES, type Enquiry, type EnquiryStatus, type EnquiryCategory } from '@/types';
 import { useEnquirySources } from '@/hooks/useEnquirySources';
 import { buildSourceGroups, groupOfKey, sourceOfKey, SOURCE_KEY_SEP, type SourceGroup } from '@/lib/sources';
@@ -38,14 +41,17 @@ import {
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import {
-  Inbox, Plus, Loader2, Phone as PhoneIcon, Search, CheckCircle2, ArrowRight, ExternalLink, Wallet, MessageSquare, Share2,
+  Inbox, Plus, Loader2, Phone as PhoneIcon, Search, ArrowRight, ExternalLink, Wallet, MessageSquare, Share2,
   Pencil, Trash2, SlidersHorizontal, Filter, X, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Timer, Building2, Home,
+  PhoneCall, ShieldAlert, ShieldCheck, Hourglass, Info,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
 const STATUS_STYLES: Record<EnquiryStatus, { bg: string; text: string }> = {
   pending: { bg: 'bg-warning/10', text: 'text-warning' },
   accepted: { bg: 'bg-info/10', text: 'text-info' },
+  unqualified_pending: { bg: 'bg-orange-500/10', text: 'text-orange-700 dark:text-orange-300' },
+  unqualified: { bg: 'bg-destructive/10', text: 'text-destructive' },
   completed: { bg: 'bg-success/10', text: 'text-success' },
 };
 
@@ -612,7 +618,16 @@ export default function Enquiries() {
     setDeleteTarget(null);
   };
 
-  // ---- Accept ----
+  // ---- Unqualified: the assignee asks, an admin reviews ----
+  const [markTarget, setMarkTarget] = useState<Enquiry | null>(null);
+  const [reviewTarget, setReviewTarget] = useState<Enquiry | null>(null);
+  const canReviewAny = hasPermission(role, 'enquiries.review_unqualified', 'department');
+  const awaitingMyReview = useMemo(
+    () => (canReviewAny ? enquiries.filter((e) => e.status === 'unqualified_pending' && e.unqualified_requested_by !== user?.id).length : 0),
+    [enquiries, canReviewAny, user?.id],
+  );
+
+  // ---- Contacted (stored as 'accepted') ----
   const [accepting, setAccepting] = useState<string | null>(null);
   const handleAccept = async (enq: Enquiry) => {
     setAccepting(enq.id);
@@ -760,6 +775,22 @@ export default function Enquiries() {
         </CardContent>
       </Card>
 
+      {awaitingMyReview > 0 && statusFilter !== 'unqualified_pending' && (
+        <button
+          type="button"
+          onClick={() => setStatusFilter('unqualified_pending')}
+          className="w-full flex items-center gap-3 rounded-xl border border-orange-500/30 bg-orange-500/10 px-4 py-3 text-left hover:bg-orange-500/15 transition-colors"
+        >
+          <ShieldAlert className="w-5 h-5 shrink-0 text-orange-700 dark:text-orange-300" />
+          <span className="flex-1 text-sm font-medium text-foreground">
+            {t('unqualified.awaitingReview').replace('{n}', String(awaitingMyReview))}
+          </span>
+          <span className="text-sm font-semibold text-orange-700 dark:text-orange-300 inline-flex items-center gap-1">
+            {t('unqualified.review')} <ArrowRight className="w-4 h-4" />
+          </span>
+        </button>
+      )}
+
       {loading || (projectFilter !== 'all' && projectsLoading) ? (
         <div className="flex items-center justify-center h-40"><Loader2 className="w-6 h-6 animate-spin text-muted-foreground" /></div>
       ) : filtered.length === 0 ? (
@@ -781,52 +812,57 @@ export default function Enquiries() {
               return (
                 <Card key={enq.id} className="shadow-sm border border-border/50 bg-card rounded-xl overflow-hidden">
                   <CardContent className="p-4 md:p-5 space-y-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
+                    {/* Row 1: reference + actions. Row 2: the customer's name (never cut to
+                        "Ko …" by the actions) with its status. Icon buttons get a 36 px tap
+                        area on touch screens, compact on desktop. */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 min-w-0">
                           <p className="text-[11px] font-mono text-muted-foreground tracking-wide truncate"><HighlightedText text={enq.enquiry_no} pattern={highlight} /></p>
                           <CategoryBadge category={categoryOf(enq)} />
                         </div>
-                        <p className="text-sm font-semibold text-foreground truncate mt-0.5"><HighlightedText text={enq.name} pattern={highlight} /></p>
+                        <div className="flex items-center gap-0.5 shrink-0 -mr-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openViberShare(buildViberShareText(enq, nameOf(enq.assigned_to), t))}
+                            className="w-9 h-9 md:w-7 md:h-7 rounded-full flex items-center justify-center text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+                            aria-label={t('enquiries.shareToViber')}
+                            title={t('enquiries.shareToViber')}
+                          >
+                            <Share2 className="w-4 h-4 md:w-3.5 md:h-3.5" />
+                          </button>
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => openEditDialog(enq)}
+                              className="w-9 h-9 md:w-7 md:h-7 rounded-full flex items-center justify-center text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+                              aria-label={t('common.edit')}
+                              title={t('common.edit')}
+                            >
+                              <Pencil className="w-4 h-4 md:w-3.5 md:h-3.5" />
+                            </button>
+                          )}
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(enq)}
+                              className="w-9 h-9 md:w-7 md:h-7 rounded-full flex items-center justify-center text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-colors"
+                              aria-label={t('common.delete')}
+                              title={t('common.delete')}
+                            >
+                              <Trash2 className="w-4 h-4 md:w-3.5 md:h-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span className={`text-[11px] font-semibold px-2 py-1 rounded-full ${style.bg} ${style.text}`}>
-                          {enumLabel('enquiryStatus', enq.status, enq.status, lang)}
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="text-[15px] md:text-sm font-semibold text-foreground leading-snug line-clamp-2 break-words min-w-0"><HighlightedText text={enq.name} pattern={highlight} /></p>
+                        <span className={`shrink-0 text-[11px] font-semibold px-2 py-1 rounded-full whitespace-nowrap ${style.bg} ${style.text}`}>
+                          {enq.status === 'unqualified_pending' ? t('pipeline.pendingReview') : enumLabel('enquiryStatus', enq.status, enq.status, lang)}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => openViberShare(buildViberShareText(enq, nameOf(enq.assigned_to), t))}
-                          className="w-7 h-7 rounded-full flex items-center justify-center text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
-                          aria-label={t('enquiries.shareToViber')}
-                          title={t('enquiries.shareToViber')}
-                        >
-                          <Share2 className="w-3.5 h-3.5" />
-                        </button>
-                        {canEdit && (
-                          <button
-                            type="button"
-                            onClick={() => openEditDialog(enq)}
-                            className="w-7 h-7 rounded-full flex items-center justify-center text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
-                            aria-label={t('common.edit')}
-                            title={t('common.edit')}
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                        {canDelete && (
-                          <button
-                            type="button"
-                            onClick={() => setDeleteTarget(enq)}
-                            className="w-7 h-7 rounded-full flex items-center justify-center text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-colors"
-                            aria-label={t('common.delete')}
-                            title={t('common.delete')}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
                       </div>
                     </div>
-  
+
                     <div className="space-y-1.5 text-sm">
                       <div className="flex items-center gap-1.5 text-muted-foreground"><PhoneIcon className="w-3.5 h-3.5 shrink-0" /> <HighlightedText text={enq.phone} pattern={highlight} /></div>
                       {(() => {
@@ -865,15 +901,54 @@ export default function Enquiries() {
                       )}
                     </div>
   
+                    {/* An admin said a request was wrong: the reason stays on the card while it's worked. */}
+                    {enq.status === 'accepted' && enq.unqualified_reviewed_at && (
+                      <div className="flex items-start gap-2 rounded-lg bg-info/10 px-3 py-2 text-xs text-foreground">
+                        <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-info" />
+                        <span className="min-w-0 break-words">
+                          <span className="font-semibold">{t('unqualified.rejectedBy').replace('{name}', nameOf(enq.unqualified_reviewed_by))}</span>
+                          {enq.unqualified_review_note && <> · {enq.unqualified_review_note}</>}
+                        </span>
+                      </div>
+                    )}
+                    {(enq.status === 'unqualified_pending' || enq.status === 'unqualified') && (
+                      <div className={`rounded-lg px-3 py-2 text-xs space-y-1 ${enq.status === 'unqualified' ? 'bg-destructive/10' : 'bg-orange-500/10'}`}>
+                        <p className="font-semibold text-foreground flex items-center gap-1.5">
+                          {enq.status === 'unqualified' ? <ShieldCheck className="w-3.5 h-3.5 text-destructive" /> : <Hourglass className="w-3.5 h-3.5 text-orange-700 dark:text-orange-300" />}
+                          {enq.unqualified_reason ? t(`unqualified.reason.${enq.unqualified_reason}`) : t('unqualified.title')}
+                        </p>
+                        {enq.unqualified_note && <p className="text-muted-foreground line-clamp-3 break-words">{enq.unqualified_note}</p>}
+                        <p className="text-muted-foreground">
+                          {enq.status === 'unqualified'
+                            ? t('unqualified.confirmedBy').replace('{name}', nameOf(enq.unqualified_reviewed_by))
+                            : t('unqualified.requestedBy').replace('{name}', nameOf(enq.unqualified_requested_by ?? enq.assigned_to)).replace('{when}', formatDate(enq.unqualified_requested_at ?? enq.updated_at))}
+                        </p>
+                        {enq.status === 'unqualified' && enq.unqualified_review_note && <p className="text-muted-foreground italic break-words">“{enq.unqualified_review_note}”</p>}
+                      </div>
+                    )}
+
                     {enq.status === 'pending' && canAct && (
                       <Button size="sm" className="w-full h-9 gap-1.5" disabled={accepting === enq.id} onClick={() => handleAccept(enq)}>
-                        {accepting === enq.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />} {t('enquiries.accept')}
+                        {accepting === enq.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <PhoneCall className="w-3.5 h-3.5" />} {t('enquiries.accept')}
                       </Button>
                     )}
                     {enq.status === 'accepted' && canAct && (
-                      <Button size="sm" className="w-full h-9 gap-1.5" onClick={() => navigate(`/add-lead?enquiry=${enq.id}`)}>
-                        <ArrowRight className="w-3.5 h-3.5" /> {t('enquiries.convertToLead')}
+                      <div className="grid grid-cols-2 gap-2">
+                        <Button size="sm" className="h-9 gap-1.5" onClick={() => navigate(`/add-lead?enquiry=${enq.id}`)}>
+                          <ArrowRight className="w-3.5 h-3.5" /> {t('enquiries.convertToLead')}
+                        </Button>
+                        <Button size="sm" variant="outline" className="h-9 gap-1.5 text-warning border-warning/40 hover:bg-warning/10 hover:text-warning" onClick={() => setMarkTarget(enq)}>
+                          <ShieldAlert className="w-3.5 h-3.5" /> {t('unqualified.markButton')}
+                        </Button>
+                      </div>
+                    )}
+                    {enq.status === 'unqualified_pending' && canReviewUnqualified(currentUser, { requestedBy: enq.unqualified_requested_by ?? enq.assigned_to }) && (
+                      <Button size="sm" className="w-full h-9 gap-1.5" onClick={() => setReviewTarget(enq)}>
+                        <ShieldAlert className="w-3.5 h-3.5" /> {t('unqualified.review')}
                       </Button>
+                    )}
+                    {enq.status === 'unqualified_pending' && canAct && (
+                      <p className="text-xs text-center text-muted-foreground">{t('unqualified.waiting')}</p>
                     )}
                     {enq.status === 'completed' && enq.converted_lead_id && (
                       <Button size="sm" variant="outline" className="w-full h-9 gap-1.5" onClick={() => navigate(`/lead/${enq.converted_lead_id}`)}>
@@ -988,6 +1063,9 @@ export default function Enquiries() {
           </form>
         </DialogContent>
       </Dialog>
+
+      <MarkUnqualifiedDialog enquiry={markTarget} onOpenChange={(open) => !open && setMarkTarget(null)} />
+      <ReviewUnqualifiedDialog enquiry={reviewTarget} onOpenChange={(open) => !open && setReviewTarget(null)} nameOf={nameOf} />
 
       <AlertDialog open={!!deleteTarget} onOpenChange={(open) => !open && !deleting && setDeleteTarget(null)}>
         <AlertDialogContent className="max-w-[calc(100%-2rem)] md:max-w-md rounded-xl">

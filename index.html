@@ -7,6 +7,12 @@
     <title>PSM Sale CRM</title>
     <meta name="description" content="PSM Sale CRM — leads, follow-ups, pipeline and check-in management for PSM Properties sales staff." />
 
+    <!-- Open the connection to the API while the app code downloads. If the
+         host is blocked on this network the hint just fails quietly; the app
+         then uses the /supabase-proxy route (src/db/supabase.ts). -->
+    <link rel="preconnect" href="%VITE_SUPABASE_URL%" crossorigin />
+    <link rel="dns-prefetch" href="%VITE_SUPABASE_URL%" />
+
     <!-- Favicon + Home Screen Icons -->
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="icon" type="image/png" sizes="512x512" href="/icons/icon-512.png" />

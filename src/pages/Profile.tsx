@@ -65,6 +65,8 @@ export default function Profile() {
   const [leads, setLeads] = useState<Lead[]>([]);
   const [followUps, setFollowUps] = useState<FollowUpWithLead[]>([]);
   const [loading, setLoading] = useState(true);
+  // Their enquiries an admin confirmed as unqualified (never became leads).
+  const [unqualifiedCount, setUnqualifiedCount] = useState(0);
 
   usePageHeader(t('profile.title'), profile ? `${profile.name} · ${getRoleLabel(profile.role, lang)}` : undefined);
 
@@ -72,12 +74,14 @@ export default function Profile() {
     if (!id) { setLoading(false); return; }
     let active = true;
     (async () => {
-      const [profileRes, leadsRes, followUpsRes] = await Promise.all([
+      const [profileRes, leadsRes, followUpsRes, unqualifiedRes] = await Promise.all([
         supabase.from('profiles').select('*').eq('id', id).maybeSingle(),
         supabase.from('leads').select('*').eq('owner_id', id).order('created_at', { ascending: false }),
         supabase.from('follow_ups').select('*, leads(name, phone)').eq('created_by', id).order('created_at', { ascending: false }),
+        supabase.from('enquiries').select('id', { count: 'exact', head: true }).eq('assigned_to', id).eq('status', 'unqualified'),
       ]);
       if (!active) return;
+      setUnqualifiedCount(unqualifiedRes.count ?? 0);
       setProfile((profileRes.data as ProfileRecord) || null);
       setLeads((leadsRes.data || []) as Lead[]);
       setFollowUps((followUpsRes.data || []) as FollowUpWithLead[]);
@@ -301,8 +305,9 @@ export default function Profile() {
       </Card>
 
       {/* Overview stats */}
-      <div className="flex md:grid md:grid-cols-4 gap-3 overflow-x-auto md:overflow-visible pb-2 md:pb-0 -mx-4 px-4 md:mx-0 md:px-0 snap-x snap-mandatory">
+      <div className="flex md:grid md:grid-cols-5 gap-3 overflow-x-auto md:overflow-visible pb-2 md:pb-0 -mx-4 px-4 md:mx-0 md:px-0 snap-x snap-mandatory">
         <Card className="shadow-card rounded-xl border-0 min-w-[140px] md:min-w-0 snap-start flex-1"><CardContent className="p-4 flex items-center gap-3"><div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center shrink-0"><Users className="w-5 h-5 text-primary" /></div><div><p className="text-xl font-bold text-foreground tabular-nums">{stats.totalLeads}</p><p className="text-xs text-muted-foreground">{t('dashboard.totalLeads')}</p></div></CardContent></Card>
+        <Card className="shadow-card rounded-xl border-0 min-w-[140px] md:min-w-0 snap-start flex-1"><CardContent className="p-4 flex items-center gap-3"><div className="w-10 h-10 rounded-xl bg-destructive/10 flex items-center justify-center shrink-0"><ShieldAlert className="w-5 h-5 text-destructive" /></div><div><p className="text-xl font-bold text-foreground tabular-nums">{unqualifiedCount}</p><p className="text-xs text-muted-foreground">{t('dashboard.unqualifiedLeads')}</p></div></CardContent></Card>
         <Card className="shadow-card rounded-xl border-0 min-w-[140px] md:min-w-0 snap-start flex-1"><CardContent className="p-4 flex items-center gap-3"><div className="w-10 h-10 rounded-xl bg-destructive/10 flex items-center justify-center shrink-0"><TrendingUp className="w-5 h-5 text-destructive" /></div><div><p className="text-xl font-bold text-foreground tabular-nums">{stats.gradeA}</p><p className="text-xs text-muted-foreground">{t('dashboard.gradeA')}</p></div></CardContent></Card>
         <Card className="shadow-card rounded-xl border-0 min-w-[140px] md:min-w-0 snap-start flex-1"><CardContent className="p-4 flex items-center gap-3"><div className="w-10 h-10 rounded-xl bg-emerald-500/10 flex items-center justify-center shrink-0"><CheckCircle2 className="w-5 h-5 text-emerald-500" /></div><div><p className="text-xl font-bold text-foreground tabular-nums">{stats.sold}</p><p className="text-xs text-muted-foreground">{t('stage.sold')}</p></div></CardContent></Card>
         <Card className="shadow-card rounded-xl border-0 min-w-[140px] md:min-w-0 snap-start flex-1"><CardContent className="p-4 flex items-center gap-3"><div className="w-10 h-10 rounded-xl bg-info/10 flex items-center justify-center shrink-0"><ListChecks className="w-5 h-5 text-info" /></div><div><p className="text-xl font-bold text-foreground tabular-nums">{stats.totalFollowUps}</p><p className="text-xs text-muted-foreground">{t('leadDetail.followUps')}</p></div></CardContent></Card>

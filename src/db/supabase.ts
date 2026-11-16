@@ -56,19 +56,81 @@ const FETCH_TIMEOUT_MS = 15_000;
 // login — with a raw "Unexpected end of JSON input" from parsing that
 // 404's empty body as if it were a real API response).
 const PROXY_BASE = `${window.location.origin}/supabase-proxy`;
-const USE_PROXY_KEY = 'psm_use_supabase_proxy';
 const PROXY_FALLBACK_ENABLED = import.meta.env.PROD;
 
-if (!PROXY_FALLBACK_ENABLED) {
-  // Self-heal a session that got poisoned by this bug before this fix
-  // shipped — otherwise the flag survives page refreshes (sessionStorage)
-  // and keeps failing every request until the tab is closed.
-  sessionStorage.removeItem(USE_PROXY_KEY);
+// Which way this device reaches Supabase: 'direct' (*.supabase.co) or
+// 'proxy' (our own origin, see netlify.toml). Kept in localStorage so it
+// survives closing the app: it used to live in sessionStorage, so every
+// launch on a blocking network (no VPN) waited out FETCH_TIMEOUT_MS on a
+// doomed direct request before falling back — a ~15 s blank start.
+type Route = 'direct' | 'proxy';
+const ROUTE_KEY = 'psm_supabase_route';
+const LEGACY_ROUTE_KEY = 'psm_use_supabase_proxy';
+
+function readStoredRoute(): Route | null {
+  try {
+    const v = localStorage.getItem(ROUTE_KEY);
+    return v === 'direct' || v === 'proxy' ? v : null;
+  } catch {
+    return null;
+  }
 }
+
+let route: Route | null = PROXY_FALLBACK_ENABLED ? readStoredRoute() : 'direct';
+
+function setRoute(next: Route) {
+  route = next;
+  try { localStorage.setItem(ROUTE_KEY, next); } catch { /* private mode: in-memory only */ }
+}
+
+try { sessionStorage.removeItem(LEGACY_ROUTE_KEY); } catch { /* ignore */ }
 
 function toProxyUrl(url: string): string {
   return PROXY_BASE + url.slice(supabaseUrl.length);
 }
+
+// Re-checked on every launch, because the right answer changes when someone
+// turns a VPN on or off. Both routes are tried with a tiny request (direct
+// gets a short head start, as it's the faster one when it works); whichever
+// answers first wins. Any HTTP response counts — even an error status means
+// the route is reachable. Only this probe is ever raced: real requests are
+// sent once, so nothing is ever written twice.
+const PROBE_HEAD_START_MS = 400;
+const PROBE_TIMEOUT_MS = 6_000;
+
+function probeRoutes(): Promise<Route> {
+  return new Promise((resolve) => {
+    const controller = new AbortController();
+    let settled = false;
+    let failures = 0;
+    let proxyStarted = false;
+    const finish = (r: Route) => {
+      if (settled) return;
+      settled = true;
+      controller.abort();
+      clearTimeout(headStart);
+      clearTimeout(giveUp);
+      resolve(r);
+    };
+    const failed = () => { if (++failures === 2) finish(route ?? 'direct'); };
+    const tryProxy = () => {
+      if (proxyStarted || settled) return;
+      proxyStarted = true;
+      fetch(`${PROXY_BASE}/auth/v1/health`, { cache: 'no-store', signal: controller.signal }).then(() => finish('proxy'), failed);
+    };
+    // no-cors: a plain GET with no custom headers, so no CORS preflight round trip.
+    fetch(`${supabaseUrl}/auth/v1/health`, { mode: 'no-cors', cache: 'no-store', signal: controller.signal })
+      .then(() => finish('direct'), () => { failed(); tryProxy(); });
+    const headStart = setTimeout(tryProxy, PROBE_HEAD_START_MS);
+    const giveUp = setTimeout(() => finish(route ?? 'direct'), PROBE_TIMEOUT_MS);
+  });
+}
+
+/** Resolves once this launch's route check is done. A device that has been
+ * here before doesn't wait for it: it starts on the remembered route. */
+const routeReady: Promise<Route> = PROXY_FALLBACK_ENABLED
+  ? probeRoutes().then((r) => { setRoute(r); return r; })
+  : Promise.resolve('direct');
 
 /** Same *.supabase.co blocking problem as above, but for plain <img> tags
  * (avatars, lead/check-in photos) — those are fetched by the browser's own
@@ -79,11 +141,26 @@ export function toProxyImageUrl(url: string): string {
 }
 
 export function shouldUseImageProxy(): boolean {
-  return PROXY_FALLBACK_ENABLED && sessionStorage.getItem(USE_PROXY_KEY) === '1';
+  return PROXY_FALLBACK_ENABLED && route === 'proxy';
 }
 
 export function markImageProxyNeeded(): void {
-  if (PROXY_FALLBACK_ENABLED) sessionStorage.setItem(USE_PROXY_KEY, '1');
+  if (PROXY_FALLBACK_ENABLED) setRoute('proxy');
+}
+
+/** The signed-in user's id from the stored session, read synchronously —
+ * no network, no token refresh. Lets the app open on cached data while
+ * Supabase refreshes an expired token in the background. */
+export function peekSessionUserId(): string | null {
+  try {
+    const ref = new URL(supabaseUrl).hostname.split('.')[0];
+    const raw = rememberAwareStorage.getItem(`sb-${ref}-auth-token`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { user?: { id?: string }; refresh_token?: string };
+    return parsed.refresh_token && parsed.user?.id ? parsed.user.id : null;
+  } catch {
+    return null;
+  }
 }
 
 async function rawFetch(input: RequestInfo | URL, init: RequestInit | undefined): Promise<Response> {
@@ -100,20 +177,18 @@ async function fetchWithTimeout(input: RequestInfo | URL, init?: RequestInit): P
   if (!PROXY_FALLBACK_ENABLED) return rawFetch(input, init);
 
   const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-  const isDirectSupabaseUrl = url.startsWith(supabaseUrl);
+  if (!url.startsWith(supabaseUrl)) return rawFetch(input, init);
 
-  // Already know this session needs the proxy — skip straight to it
-  // instead of re-waiting on a doomed direct attempt every single call.
-  if (isDirectSupabaseUrl && sessionStorage.getItem(USE_PROXY_KEY) === '1') {
-    return rawFetch(toProxyUrl(url), init);
-  }
-
+  const first = route ?? await routeReady;
   try {
-    return await rawFetch(input, init);
+    return await rawFetch(first === 'proxy' ? toProxyUrl(url) : input, init);
   } catch (err) {
-    if (!isDirectSupabaseUrl) throw err;
-    const response = await rawFetch(toProxyUrl(url), init);
-    sessionStorage.setItem(USE_PROXY_KEY, '1');
+    // The caller cancelled: not a network problem, don't switch routes.
+    if (init?.signal?.aborted) throw err;
+    // The network changed under us (VPN switched on/off): try the other way once.
+    const other: Route = first === 'proxy' ? 'direct' : 'proxy';
+    const response = await rawFetch(other === 'proxy' ? toProxyUrl(url) : url, init);
+    setRoute(other);
     return response;
   }
 }

@@ -18,7 +18,6 @@ import {
   Download,
   Activity as ActivityIcon,
   UsersRound,
-  Map as MapIcon,
   Sun, Moon, ChevronDown, UserCircle,
   Inbox,
   Building2,
@@ -28,7 +27,6 @@ import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
-import PsmMapFrame from '@/components/PsmMapFrame';
 
 interface NavItem {
   /** Translation key — resolved through t() at render time. */
@@ -58,7 +56,6 @@ const NAV_SECTIONS: { tKey: string; items: NavItem[] }[] = [
       { tKey: 'nav.followUps', path: '/follow-ups', routeKey: 'follow-ups', icon: ListChecks },
       { tKey: 'nav.pipeline', path: '/pipeline', routeKey: 'pipeline', icon: Kanban },
       { tKey: 'nav.projectInsights', path: '/project-insights', routeKey: 'project-insights', icon: Building2 },
-      { tKey: 'nav.psmMap', path: '/psm-map', routeKey: 'psm-map', icon: MapIcon },
     ],
   },
   {
@@ -88,7 +85,7 @@ const TAB_ITEMS = [
   { tKey: 'tab.leads', path: '/leads', icon: Users },
   { tKey: 'tab.enquiries', path: '/enquiries', icon: Inbox, isFab: true },
   { tKey: 'tab.followUps', path: '/follow-ups', icon: ListChecks },
-  { tKey: 'tab.map', path: '/psm-map', icon: MapIcon },
+  { tKey: 'tab.pipeline', path: '/pipeline', icon: Kanban },
 ];
 
 function initialsOf(name: string): string {
@@ -455,15 +452,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
         <SystemBanner />
 
-        <div className="relative flex-1 min-h-0">
-          <main className="h-full overflow-y-auto p-4 md:p-6 lg:p-8 pb-24 md:pb-6">
-            {children}
-          </main>
-          {/* Kept alive across navigation instead of unmounting with the
-              route — see PsmMapFrame for why. Overlays main full-bleed
-              (ignoring its padding) only while /psm-map is the active route. */}
-          <PsmMapFrame />
-        </div>
+        <main className="flex-1 min-h-0 overflow-y-auto p-4 md:p-6 lg:p-8 pb-24 md:pb-6">
+          {children}
+        </main>
       </div>
 
       {/* Mobile-only bottom nav — a Material-3-style floating bar: every tab

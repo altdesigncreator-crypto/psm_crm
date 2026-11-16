@@ -38,3 +38,15 @@ export function notifyUser({ recipientId, type, title, body, relatedEnquiryId, r
     body: { user_id: recipientId, title, body, url: url || '/' },
   }).catch((err) => console.error('Failed to send push notification:', err));
 }
+
+/**
+ * Web Push only, for events whose in-app notification the database already
+ * writes (e.g. review_enquiry_unqualified), so notifyUser() would show it
+ * twice. Best-effort: send-user-push needs staff.notify to reach someone
+ * else, and the in-app row arrives either way.
+ */
+export function sendPush(recipientId: string, title: string, body: string, url = '/enquiries') {
+  supabase.functions.invoke('send-user-push', {
+    body: { user_id: recipientId, title, body, url },
+  }).catch((err) => console.error('Failed to send push notification:', err));
+}

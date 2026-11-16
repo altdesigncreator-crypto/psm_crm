@@ -31,10 +31,11 @@ export const SCOPES: Scope[] = ['own', 'team', 'department', 'branch', 'all'];
 export type PermissionKey =
   | 'leads.view' | 'leads.edit' | 'leads.followup' | 'leads.reassign' | 'leads.delete' | 'leads.import' | 'leads.bulk_delete'
   | 'enquiries.view' | 'enquiries.create' | 'enquiries.manage' | 'enquiries.manage_accepted' | 'enquiries.receive'
+  | 'enquiries.review_unqualified'
   | 'staff.view' | 'staff.manage' | 'staff.warn' | 'staff.notify' | 'attendance.manage' | 'attendance.delete'
   | 'teams.view' | 'teams.manage' | 'teams.lead' | 'teams.join'
   | 'reports.kpi' | 'reports.team_activity' | 'reports.project_insights'
-  | 'catalog.manage' | 'map.manage' | 'system.configure' | 'audit.view' | 'roles.manage';
+  | 'catalog.manage' | 'system.configure' | 'audit.view' | 'roles.manage';
 
 export type PermissionCategory = 'leads' | 'enquiries' | 'staff' | 'teams' | 'reports' | 'system';
 
@@ -349,6 +350,12 @@ export function canEditEnquiry(user: CurrentUser | null, enquiry: EnquiryRecord)
 
 export const canDeleteEnquiry = canEditEnquiry;
 
+/** Approve or reject an Unqualified request (review_enquiry_unqualified).
+ * The assignee's department is checked server-side; nobody reviews their own. */
+export function canReviewUnqualified(user: CurrentUser | null, enquiry: { requestedBy?: string | null }): boolean {
+  return !!user && hasPermission(user.role, 'enquiries.review_unqualified', 'department') && enquiry.requestedBy !== user.id;
+}
+
 // ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
@@ -356,7 +363,7 @@ export const canDeleteEnquiry = canEditEnquiry;
 /** Route names as used in src/routes.tsx / nav config. */
 export type RouteKey =
   | 'dashboard' | 'add-lead' | 'leads' | 'lead-detail' | 'pipeline' | 'follow-ups'
-  | 'notifications' | 'settings' | 'psm-map' | 'enquiries'
+  | 'notifications' | 'settings' | 'enquiries'
   | 'user-management' | 'role-management' | 'team-management'
   | 'kpi-board' | 'profile' | 'analytics' | 'team-activity' | 'project-insights';
 
@@ -371,7 +378,6 @@ export function canAccessRoute(role: RoleKey | null | undefined, routeKey: Route
     case 'pipeline':
     case 'follow-ups':
     case 'notifications':
-    case 'psm-map':
     case 'enquiries':
     case 'settings':
     case 'profile':

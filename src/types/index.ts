@@ -6,10 +6,14 @@ export type LeadGrade = 'A' | 'B' | 'C';
 export type FollowUpType = 'phone' | 'messenger' | 'whatsapp' | 'viber' | 'email' | 'meeting' | 'site_visit';
 export type FollowUpStatus = 'interested' | 'not_interested' | 'busy' | 'no_answer' | 'call_later' | 'site_visit' | 'booking' | 'lost';
 export type WarningReason = 'followup_overdue' | 'customer_complaint' | 'no_activity' | 'pipeline_stalled' | 'missed_appointment';
-export type NotificationType = 'new_lead_assigned' | 'followup_reminder' | 'appointment_reminder' | 'site_visit_reminder' | 'booking_confirmation' | 'warning_notification' | 'new_enquiry_assigned' | 'enquiry_accepted' | 'enquiry_completed';
+export type NotificationType = 'new_lead_assigned' | 'followup_reminder' | 'appointment_reminder' | 'site_visit_reminder' | 'booking_confirmation' | 'warning_notification' | 'new_enquiry_assigned' | 'enquiry_accepted' | 'enquiry_completed'
+  | 'enquiry_unqualified_requested' | 'enquiry_unqualified_reviewed';
 export type ApptStatus = 'scheduled' | 'completed' | 'missed' | 'cancelled';
 export type SystemMessageType = 'info' | 'warning' | 'maintenance' | 'critical';
-export type EnquiryStatus = 'pending' | 'accepted' | 'completed';
+/** 'accepted' is shown as "Contacted". The two unqualified states change only
+ * through mark_enquiry_unqualified / review_enquiry_unqualified. */
+export type EnquiryStatus = 'pending' | 'accepted' | 'unqualified_pending' | 'unqualified' | 'completed';
+export type UnqualifiedReason = 'wrong_number' | 'unreachable' | 'fake_info' | 'just_browsing' | 'duplicate' | 'other';
 export type EnquiryCategory = 'condo' | 'house_land';
 
 export interface SystemMessage {
@@ -118,6 +122,14 @@ export interface Enquiry {
   assigned_by?: string | null;
   status: EnquiryStatus;
   accepted_at?: string | null;
+  /** The latest Unqualified request and its review (server-written). */
+  unqualified_reason?: UnqualifiedReason | null;
+  unqualified_note?: string | null;
+  unqualified_requested_by?: string | null;
+  unqualified_requested_at?: string | null;
+  unqualified_reviewed_by?: string | null;
+  unqualified_reviewed_at?: string | null;
+  unqualified_review_note?: string | null;
   completed_at?: string | null;
   converted_lead_id?: string | null;
   created_at: string;
@@ -249,7 +261,9 @@ export const WARNING_REASONS: { value: WarningReason; label: string }[] = [
 
 export const ENQUIRY_STATUSES: { value: EnquiryStatus; label: string }[] = [
   { value: 'pending', label: 'Pending' },
-  { value: 'accepted', label: 'Accepted' },
+  { value: 'accepted', label: 'Contacted' },
+  { value: 'unqualified_pending', label: 'Unqualified – pending review' },
+  { value: 'unqualified', label: 'Unqualified' },
   { value: 'completed', label: 'Completed' },
 ];
 

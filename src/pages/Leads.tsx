@@ -51,6 +51,8 @@ import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { usePeriodFilter, type Period } from '@/hooks/usePeriodFilter';
 import PeriodFilterBar from '@/components/PeriodFilterBar';
+import { useUnqualifiedEnquiries } from '@/hooks/useUnqualifiedEnquiries';
+import UnqualifiedLeadsPanel from '@/components/leads/UnqualifiedLeadsPanel';
 
 function stageLabel(status: string, t: (key: string) => string, lang: Lang) {
   if (status === FOLLOWUP_SENTINEL) return t('dashboard.followUp');
@@ -289,7 +291,7 @@ let cachedListState: LeadsListUiState | null = null;
 
 export default function Leads() {
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   // An explicit ?status=/?grade= deep link (e.g. from a Dashboard tile) is a
   // fresh intent and should win over whatever was cached from a previous
   // visit — only fall back to the cache when arriving with no query at all.
@@ -778,11 +780,67 @@ export default function Leads() {
     }
   };
 
+  // ---- Qualified / Unqualified ----
+  // Qualified = the leads (every lead came from an enquiry someone turned
+  // into a lead). Unqualified = enquiries marked unqualified, which never
+  // became leads, so they get their own list instead of joining this table.
+  const view: 'qualified' | 'unqualified' = searchParams.get('view') === 'unqualified' ? 'unqualified' : 'qualified';
+  const { enquiries: unqualifiedEnquiries, loading: unqualifiedLoading } = useUnqualifiedEnquiries(user?.id);
+  const unqualifiedPending = unqualifiedEnquiries.filter((e) => e.status === 'unqualified_pending').length;
+  const setView = (next: 'qualified' | 'unqualified') => {
+    const params = new URLSearchParams(searchParams);
+    if (next === 'unqualified') params.set('view', 'unqualified'); else params.delete('view');
+    setSearchParams(params, { replace: true });
+  };
+  const viewSwitch = (
+    <div role="tablist" aria-label={t('leads.view.label')} className="inline-flex self-start w-fit rounded-full bg-muted/60 p-1">
+      {(['qualified', 'unqualified'] as const).map((v) => {
+        const selected = view === v;
+        return (
+          <button
+            key={v}
+            type="button"
+            role="tab"
+            aria-selected={selected}
+            onClick={() => setView(v)}
+            className={`h-10 px-4 rounded-full text-sm font-medium flex items-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+              selected ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            {t(`leads.view.${v}`)}
+            {v === 'unqualified' && unqualifiedEnquiries.length > 0 && (
+              <span className={`min-w-5 h-5 px-1.5 rounded-full text-[11px] font-semibold flex items-center justify-center tabular-nums ${
+                unqualifiedPending > 0 ? 'bg-orange-500 text-white' : 'bg-muted text-muted-foreground'
+              }`}
+              title={unqualifiedPending > 0 ? `${unqualifiedPending} ${t('pipeline.pendingReview')}` : undefined}
+              >
+                {unqualifiedEnquiries.length}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  if (view === 'unqualified') {
+    return (
+      <div className="space-y-6 animate-fade-in-up">
+        <div className="flex flex-col gap-4">
+          <h1 className="md:hidden text-xl font-semibold text-foreground">{t('leads.title')}</h1>
+          {viewSwitch}
+        </div>
+        <UnqualifiedLeadsPanel enquiries={unqualifiedEnquiries} loading={unqualifiedLoading} />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6 animate-fade-in-up">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between md:justify-end">
-        <div className="md:hidden">
-          <h1 className="text-xl font-semibold md:text-2xl text-foreground">{t('leads.title')}</h1>
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-4">
+          <h1 className="md:hidden text-xl font-semibold text-foreground">{t('leads.title')}</h1>
+          {viewSwitch}
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
           <input ref={importFileRef} type="file" accept=".xlsx,.xls,.csv" onChange={handleImportFile} className="hidden" />
@@ -1111,7 +1169,7 @@ export default function Leads() {
                       {visibleLeads.map((lead) => (
                         <TableRow key={lead.id} className="cursor-pointer table-row-interactive table-row-zebra border-border/40" onClick={() => navigate(`/lead/${lead.id}`)}>
                           {canBulkDelete && (
-                            <TableCell className="pl-5 pr-0 py-2.5" onClick={(e) => e.stopPropagation()}>
+                            <TableCell className="pl-5 pr-0 py-2.5 cursor-pointer" onClick={(e) => { e.stopPropagation(); if (!selectAllMatchingActive && e.target === e.currentTarget) toggleSelectLead(lead); }}>
                               <Checkbox
                                 checked={selectAllMatchingActive || selectedLeads.has(lead.id)}
                                 disabled={selectAllMatchingActive}
@@ -1193,14 +1251,15 @@ export default function Leads() {
                         style={{ borderLeft: `4px solid ${statusColor}` }}
                       >
                         {canBulkDelete && (
-                          <div className="shrink-0 pl-1.5" onClick={(e) => e.stopPropagation()}>
+                          // The whole 40 px square toggles the 16 px box — a thumb-sized target.
+                          <label className="shrink-0 w-10 h-10 flex items-center justify-center cursor-pointer" onClick={(e) => e.stopPropagation()}>
                             <Checkbox
                               checked={selectAllMatchingActive || selectedLeads.has(lead.id)}
                               disabled={selectAllMatchingActive}
                               onCheckedChange={() => toggleSelectLead(lead)}
                               aria-label={`Select ${lead.name}`}
                             />
-                          </div>
+                          </label>
                         )}
                         {/* A plain div (not <button>) — it needs to contain
                             the map-pin <button> below, and interactive
@@ -1238,9 +1297,9 @@ export default function Leads() {
                                   type="button"
                                   onClick={(e) => { e.stopPropagation(); openMap(lead); }}
                                   aria-label={t('leads.viewMap')}
-                                  className="inline-flex items-center justify-center w-5 h-5 rounded-full text-primary bg-primary/10 shrink-0"
+                                  className="inline-flex items-center justify-center w-7 h-7 -my-1 rounded-full text-primary bg-primary/10 shrink-0"
                                 >
-                                  <MapPin className="w-3 h-3" />
+                                  <MapPin className="w-3.5 h-3.5" />
                                 </button>
                               )}
                             </div>

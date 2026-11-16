@@ -43,9 +43,10 @@ export default function AddLead() {
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  // Converting an accepted Enquiry into a Lead (see src/pages/Enquiries.tsx)
-  // reuses this form instead of a second "convert" flow — RLS already
-  // guarantees this enquiry is assigned_to = me and status = 'accepted'.
+  // Turning a contacted Enquiry into a Lead (see src/pages/Enquiries.tsx)
+  // reuses this form instead of a second "convert" flow. RLS limits it to my
+  // own enquiries; only a contacted ('accepted') one can be converted, which
+  // the database also enforces (guard_enquiry_qualification).
   const enquiryId = searchParams.get('enquiry');
   const [sourceEnquiry, setSourceEnquiry] = useState<Enquiry | null>(null);
 
@@ -86,6 +87,13 @@ export default function AddLead() {
     supabase.from('enquiries').select('*').eq('id', enquiryId).single().then(({ data }) => {
       if (!data) return;
       const enquiry = data as Enquiry;
+      // e.g. an old link, or it was marked unqualified in another tab: don't
+      // let the lead be created and then fail to close the enquiry.
+      if (enquiry.status !== 'accepted') {
+        toast.error(t('addLead.enquiryNotConvertible').replace('{no}', enquiry.enquiry_no));
+        navigate('/enquiries', { replace: true });
+        return;
+      }
       setSourceEnquiry(enquiry);
       setName(enquiry.name);
       setPhone(enquiry.phone);
@@ -220,11 +228,16 @@ export default function AddLead() {
 
   const markEnquiryConverted = async (leadId: string) => {
     if (!enquiryId || !sourceEnquiry) return;
-    await supabase.from('enquiries').update({
+    const { error: closeError } = await supabase.from('enquiries').update({
       status: 'completed',
       completed_at: new Date().toISOString(),
       converted_lead_id: leadId,
     }).eq('id', enquiryId);
+    // The lead is saved either way; say so rather than leave the enquiry silently open.
+    if (closeError) {
+      toast.error(t('addLead.enquiryCloseFailed').replace('{no}', sourceEnquiry.enquiry_no));
+      return;
+    }
     // Ping the Admin who assigned it — same pattern as the "accepted" ping
     // in src/pages/Enquiries.tsx, closing the loop on the enquiry they
     // handed off.

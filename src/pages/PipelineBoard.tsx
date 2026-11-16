@@ -1,14 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useMemo, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { supabase } from '@/db/supabase';
-import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger, SheetClose } from '@/components/ui/sheet';
-import { Checkbox } from '@/components/ui/checkbox';
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { LEAD_STAGES, type Lead, type LeadStage } from '@/types';
 import { useAuth } from '@/contexts/AuthContext';
 import { useTranslation } from '@/contexts/TranslationContext';
@@ -18,32 +17,68 @@ import { useStatusColors } from '@/hooks/useStatusColors';
 import { useProfiles } from '@/hooks/useProfiles';
 import { useDepartments } from '@/hooks/useDepartments';
 import { useTeams } from '@/hooks/useTeams';
+import { useUnqualifiedEnquiries } from '@/hooks/useUnqualifiedEnquiries';
+import { usePeriodFilter } from '@/hooks/usePeriodFilter';
 import { canEditLead, seesAllDepartments, getDepartmentLabel } from '@/lib/permissions';
 import LeadLevelBadge from '@/components/LeadLevelBadge';
-import {
-  Phone, ArrowRight, MoveRight, Columns3,
-  Search, Filter, SlidersHorizontal, ChevronLeft, ChevronRight, X,
-} from 'lucide-react';
-import { toast } from 'sonner';
+import ProjectFilterList from '@/components/ProjectFilterList';
+import SaleDetailsDialog from '@/components/SaleDetailsDialog';
+import PeriodFilterBar from '@/components/PeriodFilterBar';
+import UnqualifiedEnquiryRow from '@/components/enquiries/UnqualifiedEnquiryRow';
 import { cacheGet, cacheSetDebounced } from '@/lib/localCache';
 import { fetchAllRows } from '@/lib/fetchAllRows';
 import { buildProjectIndex, countProjects } from '@/lib/projectNames';
-import ProjectFilterList from '@/components/ProjectFilterList';
-import SaleDetailsDialog from '@/components/SaleDetailsDialog';
-import { usePeriodFilter } from '@/hooks/usePeriodFilter';
-import PeriodFilterBar from '@/components/PeriodFilterBar';
+import {
+  ArrowRight, Check, ChevronRight, Inbox, Loader2, MoreHorizontal, Search, SlidersHorizontal, X,
+} from 'lucide-react';
+import { toast } from 'sonner';
+
+// =============================================================================
+// Pipeline — one stage at a time.
+//
+//   [Unqualified 4] | [Qualified 12] [Appointment 8] … [Sold 2] | [Lost 3]
+//
+//   Qualified · 12
+//   ┌───────────────────────────────────────────────────────────────┐
+//   │ Aung Ko  A                                [Move to Appointment →] ⋯ │
+//   │ 09 451 000 001 · Star City · Ko Min                              │
+//   └───────────────────────────────────────────────────────────────┘
+//
+// The same layout on phone and desktop: pick a stage, work down its list.
+// Every row has the same two lines; the one obvious action is the labelled
+// "Move to <next stage>" button, and the ⋯ menu holds the other stages.
+// =============================================================================
 
 const PIPELINE_CACHE_TTL_MS = 5 * 60 * 1000;
 const pipelineCacheKey = (userId: string) => `pipeline-leads:${userId}`;
+const PAGE_SIZE = 50;
+
+/** Leads at these stages stay in the system (Leads, Lead Detail, reports)
+ * but aren't on the Pipeline: new and just-contacted prospects are worked
+ * on the Enquiries page, so the Pipeline starts at Qualified. */
+const HIDDEN_STAGES = new Set<LeadStage>(['new', 'contacted']);
+const PIPELINE_STAGES = LEAD_STAGES.filter((s) => !HIDDEN_STAGES.has(s.value));
+/** Where a lead goes with one tap. Lost isn't "next" for anyone. */
+const FORWARD_STAGES: LeadStage[] = PIPELINE_STAGES.map((s) => s.value).filter((s) => s !== 'lost');
+
+/** Enquiries closed as unqualified, or waiting for an admin to confirm.
+ * Not leads, so they can't be moved; first tab, as requested. */
+const UNQUALIFIED = 'unqualified' as const;
+const UNQUALIFIED_COLOR = '#DC2626';
+const FALLBACK_COLOR = '#0463CA';
+type TabKey = LeadStage | typeof UNQUALIFIED;
+/** Outcomes rather than steps: set apart from the stages by a divider. */
+const CLOSED_TABS = new Set<TabKey>([UNQUALIFIED, 'lost']);
+const TAB_KEYS: TabKey[] = [UNQUALIFIED, ...PIPELINE_STAGES.map((s) => s.value)];
+const isTabKey = (v: string | null): v is TabKey => !!v && (TAB_KEYS as string[]).includes(v);
+
+const nextStageOf = (status: LeadStage): LeadStage | null => {
+  const i = FORWARD_STAGES.indexOf(status);
+  return i >= 0 && i < FORWARD_STAGES.length - 1 ? FORWARD_STAGES[i + 1] : null;
+};
 
 function todayStr() {
   const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
-function shiftDay(day: string, delta: number) {
-  const d = new Date(`${day}T00:00:00`);
-  d.setDate(d.getDate() + delta);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
@@ -52,23 +87,9 @@ function localDateStr(iso: string) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-function initialsOf(name: string) {
-  return name.split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() || '').join('') || '?';
-}
-
-interface PipelineColumn {
-  status: LeadStage;
-  label: string;
-  leads: Lead[];
-}
-
-const ALL_STAGE_VALUES: LeadStage[] = LEAD_STAGES.map((s) => s.value);
-const FORWARD_STAGE_VALUES: LeadStage[] = ALL_STAGE_VALUES.filter((s) => s !== 'lost');
-const FALLBACK_COLOR = '#0463CA';
-
-const getStageIndex = (status: string) => FORWARD_STAGE_VALUES.indexOf(status as LeadStage);
-const canMoveForward = (status: string) => getStageIndex(status) >= 0 && getStageIndex(status) < FORWARD_STAGE_VALUES.length - 1;
-const getNextStatus = (status: string) => FORWARD_STAGE_VALUES[getStageIndex(status) + 1];
+/** Most recently touched first: what someone just worked on stays on top. */
+const byRecent = (a: { updated_at?: string; created_at: string }, b: { updated_at?: string; created_at: string }) =>
+  (b.updated_at ?? b.created_at).localeCompare(a.updated_at ?? a.created_at);
 
 export default function PipelineBoard() {
   const navigate = useNavigate();
@@ -80,40 +101,11 @@ export default function PipelineBoard() {
   const { t, lang } = useTranslation();
   usePageHeader(t('pipeline.pageTitle'), t('pipeline.subtitle'));
 
+  // ---- Data -------------------------------------------------------------------
   const cachedLeads = user ? cacheGet<Lead[]>(pipelineCacheKey(user.id), PIPELINE_CACHE_TTL_MS) : undefined;
   const [leads, setLeads] = useState<Lead[]>(cachedLeads ?? []);
   const [loading, setLoading] = useState(cachedLeads === undefined);
-  const [selectedLead, setSelectedLead] = useState<Lead | null>(null);
-  const [moveDialogOpen, setMoveDialogOpen] = useState(false);
-  const [moving, setMoving] = useState(false);
-  const [saleLead, setSaleLead] = useState<Lead | null>(null);
-
-  const [hiddenStages, setHiddenStages] = useState<Set<LeadStage>>(new Set());
-  const [columnsMenuOpen, setColumnsMenuOpen] = useState(false);
-  const [mobileStage, setMobileStage] = useState<LeadStage>(ALL_STAGE_VALUES[0]);
-
-  // Fades at the edges of the mobile stage-tab strip so a scrollable row
-  // of pills doesn't just look like "all the stages that fit," with the
-  // rest silently cut off — same affordance browsers use for scrollable
-  // tab bars.
-  const stageScrollRef = useRef<HTMLDivElement>(null);
-  const [stageScrollEdges, setStageScrollEdges] = useState({ left: false, right: false });
-  const updateStageScrollEdges = useCallback(() => {
-    const el = stageScrollRef.current;
-    if (!el) return;
-    setStageScrollEdges({
-      left: el.scrollLeft > 4,
-      right: el.scrollLeft < el.scrollWidth - el.clientWidth - 4,
-    });
-  }, []);
-
-  const [searchQuery, setSearchQuery] = useState('');
-  const [projectFilters, setProjectFilters] = useState<string[]>([]);
-  const [deptFilter, setDeptFilter] = useState('all');
-  const [teamFilter, setTeamFilter] = useState('all');
-  const [agentFilter, setAgentFilter] = useState('all');
-  const [dateFilter, setDateFilter] = useState('');
-  const { period, setPeriod, isCurrentPeriod, shiftPeriod, periodLabel, matchesPeriod } = usePeriodFilter();
+  const { enquiries: unqualifiedEnquiries, loading: unqualifiedLoading } = useUnqualifiedEnquiries(user?.id);
 
   useEffect(() => {
     if (!user) return;
@@ -122,8 +114,7 @@ export default function PipelineBoard() {
     const load = async () => {
       try {
         const rows = await fetchAllRows<Lead>('leads');
-        if (!active) return;
-        setLeads(writeCache(rows));
+        if (active) setLeads(writeCache(rows));
       } catch {
         if (active) toast.error(t('pipeline.loadError'));
       }
@@ -148,613 +139,470 @@ export default function PipelineBoard() {
       .subscribe();
 
     return () => { active = false; supabase.removeChannel(channel); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id]);
 
   const currentUser = user ? { id: user.id, role, department } : null;
+  const pipelineLeads = useMemo(() => leads.filter((l) => !HIDDEN_STAGES.has(l.status)), [leads]);
 
-  // Spelling variants of one project ("Bahtoogyi", "Ba Htoo Gyi Condo")
-  // collapse into one filter option; selecting it matches all of them.
-  const projectIndex = useMemo(() => buildProjectIndex(countProjects(leads)), [leads]);
-  const projectValueSet = useMemo(() => new Set(projectIndex.expand(projectFilters)), [projectIndex, projectFilters]);
-  const toggleProjectFilter = (project: string) => {
-    setProjectFilters((prev) => (prev.includes(project) ? prev.filter((p) => p !== project) : [...prev, project]));
-  };
-  const uniqueAgents = useMemo(() => Array.from(new Set(profiles.map((p) => p.name))).sort(), [profiles]);
-  const teamOptions = useMemo(
-    () => teams.filter((tm) => deptFilter === 'all' || tm.department_code === deptFilter),
-    [teams, deptFilter]
+  // ---- Filters ----------------------------------------------------------------
+  const [searchQuery, setSearchQuery] = useState('');
+  const [projectFilters, setProjectFilters] = useState<string[]>([]);
+  const [deptFilter, setDeptFilter] = useState('all');
+  const [teamFilter, setTeamFilter] = useState('all');
+  const [agentFilter, setAgentFilter] = useState('all');
+  const [dateFilter, setDateFilter] = useState('');
+  // Overall by default: the Pipeline is everything in progress. A month
+  // view would silently hide a lead qualified last month.
+  const { period, setPeriod, isCurrentPeriod, shiftPeriod, periodLabel, matchesPeriod } = usePeriodFilter({ period: 'overall' });
+
+  // Spelling variants of one project collapse into one option. Built from
+  // what the Pipeline shows, so each option's count is what you see.
+  const projectIndex = useMemo(
+    () => buildProjectIndex(countProjects([...pipelineLeads, ...unqualifiedEnquiries])),
+    [pipelineLeads, unqualifiedEnquiries],
   );
+  const projectValueSet = useMemo(() => new Set(projectIndex.expand(projectFilters)), [projectIndex, projectFilters]);
+  const toggleProjectFilter = (project: string) =>
+    setProjectFilters((prev) => (prev.includes(project) ? prev.filter((p) => p !== project) : [...prev, project]));
+
+  const agentOptions = useMemo(() => Array.from(new Set(profiles.map((p) => p.name))).sort(), [profiles]);
+  const teamOptions = useMemo(() => teams.filter((tm) => deptFilter === 'all' || tm.department_code === deptFilter), [teams, deptFilter]);
   const teamMemberIds = useMemo(() => (teamFilter === 'all' ? [] : membersOf(teamFilter)), [teamFilter, membersOf]);
   const teamManagerId = useMemo(() => (teamFilter === 'all' ? null : teams.find((tm) => tm.id === teamFilter)?.manager_id ?? null), [teamFilter, teams]);
+  const departmentOf = useMemo(() => new Map(profiles.map((p) => [p.id, p.department_code])), [profiles]);
 
   const filteredLeads = useMemo(() => {
-    const q = searchQuery.toLowerCase();
-    return leads.filter((lead) => {
-      const agent = nameOf(lead.owner_id).toLowerCase();
-      const matchesSearch = !searchQuery || lead.name?.toLowerCase().includes(q) || lead.phone?.includes(searchQuery) || agent.includes(q);
-      const matchesProject = projectFilters.length === 0 || (!!lead.preferred_project && projectValueSet.has(lead.preferred_project));
-      const matchesDept = deptFilter === 'all' || lead.department_code === deptFilter;
-      const matchesTeam = teamFilter === 'all'
-        || lead.team_id === teamFilter
-        || (!!lead.owner_id && teamMemberIds.includes(lead.owner_id))
-        || (!!lead.owner_id && lead.owner_id === teamManagerId);
-      const matchesAgent = agentFilter === 'all' || nameOf(lead.owner_id) === agentFilter;
-      const matchesDate = !dateFilter || localDateStr(lead.created_at) === dateFilter;
-      const matchesPeriodFilter = matchesPeriod(lead.created_at);
-      return matchesSearch && matchesProject && matchesDept && matchesTeam && matchesAgent && matchesDate && matchesPeriodFilter;
-    });
-  }, [leads, searchQuery, projectValueSet, deptFilter, teamFilter, teamMemberIds, teamManagerId, agentFilter, dateFilter, matchesPeriod, nameOf]);
+    const q = searchQuery.trim().toLowerCase();
+    return pipelineLeads.filter((lead) => (
+      (!q || lead.name?.toLowerCase().includes(q) || lead.phone?.includes(q) || nameOf(lead.owner_id).toLowerCase().includes(q))
+      && (projectFilters.length === 0 || (!!lead.preferred_project && projectValueSet.has(lead.preferred_project)))
+      && (deptFilter === 'all' || lead.department_code === deptFilter)
+      && (teamFilter === 'all' || lead.team_id === teamFilter
+        || (!!lead.owner_id && (teamMemberIds.includes(lead.owner_id) || lead.owner_id === teamManagerId)))
+      && (agentFilter === 'all' || nameOf(lead.owner_id) === agentFilter)
+      && (!dateFilter || localDateStr(lead.created_at) === dateFilter)
+      && matchesPeriod(lead.created_at)
+    ));
+  }, [pipelineLeads, searchQuery, projectFilters, projectValueSet, deptFilter, teamFilter, teamMemberIds, teamManagerId, agentFilter, dateFilter, matchesPeriod, nameOf]);
 
-  const columns: PipelineColumn[] = useMemo(() => {
-    return ALL_STAGE_VALUES.map((status) => ({
-      status,
-      label: enumLabel('stage', status, LEAD_STAGES.find((s) => s.value === status)!.label, lang),
-      leads: filteredLeads.filter((l) => l.status === status),
-    }));
-  }, [filteredLeads, lang]);
+  // The same filters for unqualified enquiries: an enquiry has no
+  // department or team of its own, so both follow its assignee.
+  const filteredUnqualified = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return unqualifiedEnquiries.filter((enq) => (
+      (!q || enq.name?.toLowerCase().includes(q) || enq.phone?.includes(q) || enq.enquiry_no.toLowerCase().includes(q)
+        || nameOf(enq.assigned_to).toLowerCase().includes(q))
+      && (projectFilters.length === 0 || (!!enq.preferred_project && projectValueSet.has(enq.preferred_project)))
+      && (deptFilter === 'all' || departmentOf.get(enq.assigned_to) === deptFilter)
+      && (teamFilter === 'all' || teamMemberIds.includes(enq.assigned_to) || enq.assigned_to === teamManagerId)
+      && (agentFilter === 'all' || nameOf(enq.assigned_to) === agentFilter)
+      && (!dateFilter || localDateStr(enq.created_at) === dateFilter)
+      && matchesPeriod(enq.created_at)
+    ));
+  }, [unqualifiedEnquiries, searchQuery, projectFilters, projectValueSet, deptFilter, departmentOf, teamFilter, teamMemberIds, teamManagerId, agentFilter, dateFilter, matchesPeriod, nameOf]);
 
-  const visibleColumns = useMemo(() => columns.filter((c) => !hiddenStages.has(c.status)), [columns, hiddenStages]);
-
-  useEffect(() => {
-    updateStageScrollEdges();
-  }, [visibleColumns, updateStageScrollEdges]);
-
-  const toggleStageVisibility = (status: LeadStage) => {
-    setHiddenStages((prev) => {
-      const next = new Set(prev);
-      if (next.has(status)) next.delete(status); else next.add(status);
-      return next;
-    });
+  const filterChips = [
+    { key: 'period', label: period !== 'overall' ? periodLabel : '', clear: () => setPeriod('overall') },
+    { key: 'dept', label: deptFilter !== 'all' ? getDepartmentLabel(deptFilter) : '', clear: () => setDeptFilter('all') },
+    { key: 'team', label: teamFilter !== 'all' ? (teamOptions.find((tm) => tm.id === teamFilter)?.name ?? '') : '', clear: () => setTeamFilter('all') },
+    { key: 'agent', label: agentFilter !== 'all' ? agentFilter : '', clear: () => setAgentFilter('all') },
+    { key: 'date', label: dateFilter, clear: () => setDateFilter('') },
+    ...projectFilters.map((p) => ({ key: `project-${p}`, label: p, clear: () => toggleProjectFilter(p) })),
+  ].filter((c) => c.label);
+  const filtersActive = filterChips.length > 0 || !!searchQuery.trim();
+  const clearFilters = () => {
+    setSearchQuery(''); setProjectFilters([]); setDeptFilter('all'); setTeamFilter('all'); setAgentFilter('all'); setDateFilter(''); setPeriod('overall');
   };
 
-  useEffect(() => {
-    if (hiddenStages.has(mobileStage) && visibleColumns.length > 0) {
-      setMobileStage(visibleColumns[0].status);
-    }
-  }, [hiddenStages, visibleColumns, mobileStage]);
+  // ---- Stage tabs ---------------------------------------------------------------
+  const stageLabel = (stage: LeadStage) => enumLabel('stage', stage, LEAD_STAGES.find((s) => s.value === stage)?.label ?? stage, lang);
+  const leadsByStage = useMemo(() => {
+    const map = new Map<LeadStage, Lead[]>();
+    for (const l of filteredLeads) map.set(l.status, [...(map.get(l.status) ?? []), l]);
+    for (const list of map.values()) list.sort(byRecent);
+    return map;
+  }, [filteredLeads]);
+  const unqualifiedSorted = useMemo(() => [...filteredUnqualified].sort(byRecent), [filteredUnqualified]);
 
-  const handleMoveLead = async (leadId: string, newStatus: string) => {
-    // Sold needs the sale amount + commission, saved together with the stage.
-    if (newStatus === 'sold') {
-      const lead = leads.find((l) => l.id === leadId);
-      if (lead) { setMoveDialogOpen(false); setSaleLead(lead); }
-      return;
-    }
-    setMoving(true);
-    const { error } = await supabase.from('leads').update({ status: newStatus }).eq('id', leadId);
-    setMoving(false);
+  const tabs = useMemo(() => [
+    { key: UNQUALIFIED as TabKey, label: t('pipeline.unqualified'), color: UNQUALIFIED_COLOR, count: filteredUnqualified.length },
+    ...PIPELINE_STAGES.map((s) => ({
+      key: s.value as TabKey, label: stageLabel(s.value), color: statusColors[s.value] || FALLBACK_COLOR, count: leadsByStage.get(s.value)?.length ?? 0,
+    })),
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  ], [filteredUnqualified.length, leadsByStage, statusColors, lang, t]);
+
+  // The open tab lives in the URL (?stage=…): Back and shared links land on it.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const stageParam = searchParams.get('stage');
+  const activeTab: TabKey = isTabKey(stageParam) ? stageParam : UNQUALIFIED;
+  const selectTab = (key: TabKey) => {
+    const next = new URLSearchParams(searchParams);
+    next.set('stage', key);
+    setSearchParams(next, { replace: true });
+  };
+  const [shown, setShown] = useState(PAGE_SIZE);
+  useEffect(() => { setShown(PAGE_SIZE); }, [activeTab, searchQuery, filterChips.length, period]);
+
+  // ---- Moving a lead --------------------------------------------------------------
+  // Optimistic: the row leaves the list at once and comes back if the save
+  // fails. Sold needs the sale amount + commission, so it opens that dialog.
+  const [saleLead, setSaleLead] = useState<Lead | null>(null);
+  const [movingId, setMovingId] = useState<string | null>(null);
+
+  const moveLead = async (lead: Lead, to: LeadStage, { undoable = true } = {}) => {
+    if (to === lead.status) return;
+    if (to === 'sold') { setSaleLead(lead); return; }
+    const from = lead.status;
+    const setStatus = (status: LeadStage) => setLeads((prev) => prev.map((l) => (l.id === lead.id ? { ...l, status } : l)));
+    setStatus(to);
+    setMovingId(lead.id);
+    const { error } = await supabase.from('leads').update({ status: to }).eq('id', lead.id);
+    setMovingId(null);
     if (error) {
+      setStatus(from);
       toast.error(t('leadDetail.stageUpdateError'));
       return;
     }
-    toast.success(`${t('pipeline.leadMovedToPrefix')} ${enumLabel('stage', newStatus, LEAD_STAGES.find((s) => s.value === newStatus)?.label || newStatus, lang)}${t('pipeline.leadMovedToSuffix') ? ' ' + t('pipeline.leadMovedToSuffix') : '.'}`);
-    setMoveDialogOpen(false);
-    setSelectedLead(null);
+    toast.success(t('pipeline.movedToast').replace('{name}', lead.name).replace('{stage}', stageLabel(to)), undoable && from !== 'sold'
+      ? { action: { label: t('pipeline.undo'), onClick: () => moveLead({ ...lead, status: to }, from, { undoable: false }) } }
+      : undefined);
   };
 
-  const openMoveDialog = (lead: Lead) => { setSelectedLead(lead); setMoveDialogOpen(true); };
-
+  // ---- Render -------------------------------------------------------------------------
   if (loading) {
     return (
       <div className="flex items-center justify-center min-h-[60vh]">
-        <div className="w-8 h-8 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+        <Loader2 className="w-7 h-7 animate-spin text-muted-foreground" />
       </div>
     );
   }
 
-  const mobileColumn = visibleColumns.find((c) => c.status === mobileStage) || visibleColumns[0];
+  const tab = tabs.find((x) => x.key === activeTab) ?? tabs[0];
+  const activeLeads = activeTab === UNQUALIFIED ? [] : (leadsByStage.get(activeTab) ?? []);
+  const activeCount = activeTab === UNQUALIFIED ? unqualifiedSorted.length : activeLeads.length;
+  const nextStage = activeTab === UNQUALIFIED ? null : nextStageOf(activeTab);
+  const totalShown = filteredLeads.length + filteredUnqualified.length;
 
   return (
-    <div className="animate-fade-in-up space-y-5">
-      <div className="flex items-center justify-between gap-3">
-        <div className="md:hidden min-w-0">
-          <h1 className="text-xl md:text-2xl font-semibold text-foreground truncate">{t('pipeline.pageTitle')}</h1>
+    <div className="animate-fade-in-up space-y-4 max-w-5xl">
+      <h1 className="md:hidden text-xl font-semibold text-foreground">{t('pipeline.pageTitle')}</h1>
+
+      {/* Controls: search, period, and the rest behind one Filters button. */}
+      <div className="flex items-center gap-2">
+        <div className="relative flex-1 min-w-0">
+          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
+          <Input
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={t('leads.searchPlaceholder')}
+            aria-label={t('leads.searchPlaceholder')}
+            className="h-11 pl-10 pr-9 rounded-full bg-card"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label={t('pipeline.clearSearch')}
+              className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center rounded-full text-muted-foreground hover:bg-muted"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
-        <div className="flex items-center gap-2 ml-auto shrink-0">
-          <span className="text-xs font-medium text-muted-foreground bg-muted border border-border px-2.5 py-1 rounded-full tabular-nums">{filteredLeads.length} {t('pipeline.leadsSuffix')}</span>
-          <Popover open={columnsMenuOpen} onOpenChange={setColumnsMenuOpen}>
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                className="flex items-center gap-1.5 h-9 px-3 rounded-full border border-border bg-card text-xs font-medium text-foreground hover:bg-muted transition-colors"
-              >
-                <Columns3 className="w-3.5 h-3.5 text-muted-foreground" />
-                {t('pipeline.columns')}
-                {hiddenStages.size > 0 && (
-                  <span className="w-4 h-4 rounded-full bg-primary text-primary-foreground text-[10px] font-bold flex items-center justify-center">{hiddenStages.size}</span>
-                )}
-              </button>
-            </PopoverTrigger>
-            <PopoverContent align="end" className="w-64 p-2">
-              <p className="text-xs font-medium text-muted-foreground px-2 pt-1 pb-2">{t('pipeline.showStages')}</p>
-              <div className="space-y-0.5 max-h-72 overflow-y-auto">
-                {columns.map((col) => {
-                  const color = statusColors[col.status] || FALLBACK_COLOR;
-                  return (
-                    <label key={col.status} className="flex items-center gap-2.5 px-2 py-2 rounded-md text-sm cursor-pointer hover:bg-muted">
-                      <Checkbox checked={!hiddenStages.has(col.status)} onCheckedChange={() => toggleStageVisibility(col.status)} />
-                      <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: color }} />
-                      <span className="flex-1 truncate">{col.label}</span>
-                      <span className="text-xs text-muted-foreground tabular-nums">{col.leads.length}</span>
-                    </label>
-                  );
-                })}
+        <Sheet>
+          <SheetTrigger asChild>
+            <Button variant="outline" className="h-11 rounded-full gap-2 px-3 sm:px-4 shrink-0" aria-label={t('leads.filters')}>
+              <SlidersHorizontal className="w-4 h-4" />
+              <span className="hidden sm:inline">{t('leads.filters')}</span>
+              {filterChips.length > 0 && (
+                <span className="min-w-5 h-5 px-1 rounded-full bg-primary text-primary-foreground text-[11px] font-semibold flex items-center justify-center tabular-nums">
+                  {filterChips.length}
+                </span>
+              )}
+            </Button>
+          </SheetTrigger>
+          <SheetContent side="right" className="w-full sm:max-w-md flex flex-col p-0">
+            <SheetHeader className="px-6 pt-6 pb-4 border-b border-border">
+              <SheetTitle className="text-base font-semibold">{t('leads.filters')}</SheetTitle>
+            </SheetHeader>
+            <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
+              <div className="space-y-2">
+                <p className="text-sm font-medium text-foreground">{t('pipeline.period')}</p>
+                <PeriodFilterBar period={period} setPeriod={setPeriod} periodLabel={periodLabel} isCurrentPeriod={isCurrentPeriod} shiftPeriod={shiftPeriod} />
               </div>
-              {hiddenStages.size > 0 && (
+              {seesAllDepartments(role) && (
+                <FilterSelect
+                  label={t('leads.filter.department')} value={deptFilter} onChange={setDeptFilter} allLabel={t('leads.filter.allDepartments')}
+                  options={departments.map((d) => ({ value: d.code, label: getDepartmentLabel(d.code) }))}
+                />
+              )}
+              {teamOptions.length > 0 && (
+                <FilterSelect
+                  label={t('leads.filter.team')} value={teamFilter} onChange={setTeamFilter} allLabel={t('leads.filter.allTeams')}
+                  options={teamOptions.map((tm) => ({ value: tm.id, label: tm.name }))}
+                />
+              )}
+              <FilterSelect
+                label={t('leads.filter.salesPerson')} value={agentFilter} onChange={setAgentFilter} allLabel={t('leads.filter.allSalesPeople')}
+                options={agentOptions.map((a) => ({ value: a, label: a }))}
+              />
+              <div className="space-y-2">
+                <label htmlFor="pipeline-date" className="text-sm font-medium text-foreground">{t('leads.filter.dateAdded')}</label>
+                <div className="flex items-center gap-2">
+                  <Input id="pipeline-date" type="date" value={dateFilter} max={todayStr()} onChange={(e) => setDateFilter(e.target.value)} className="h-11" />
+                  {dateFilter && (
+                    <Button variant="ghost" size="icon" className="h-11 w-11 shrink-0" onClick={() => setDateFilter('')} aria-label={t('leads.filter.clearShowAllDates')}>
+                      <X className="w-4 h-4" />
+                    </Button>
+                  )}
+                </div>
+              </div>
+              <ProjectFilterList groups={projectIndex.groups} selected={projectFilters} onToggle={toggleProjectFilter} onClear={() => setProjectFilters([])} />
+            </div>
+            <div className="px-6 py-4 border-t border-border flex gap-2">
+              <Button variant="ghost" className="flex-1 h-11" onClick={clearFilters} disabled={!filtersActive}>{t('pipeline.clearFilters')}</Button>
+              <SheetClose asChild>
+                <Button className="flex-1 h-11">{t('pipeline.showResults').replace('{n}', String(totalShown))}</Button>
+              </SheetClose>
+            </div>
+          </SheetContent>
+        </Sheet>
+      </div>
+
+      {filterChips.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          {filterChips.map((c) => (
+            <button
+              key={c.key}
+              type="button"
+              onClick={c.clear}
+              className="inline-flex items-center gap-1 h-8 px-3 rounded-full bg-primary/10 text-primary text-xs font-medium hover:bg-primary/15"
+            >
+              {c.label} <X className="w-3 h-3" />
+            </button>
+          ))}
+          <button type="button" onClick={clearFilters} className="h-8 px-2 text-xs font-medium text-muted-foreground hover:text-foreground">
+            {t('pipeline.clearFilters')}
+          </button>
+        </div>
+      )}
+
+      {/* Stage tabs: the whole funnel's counts, and the one place to switch stage. */}
+      <div className="-mx-4 px-4 md:mx-0 md:px-0 overflow-x-auto">
+        <div role="tablist" aria-label={t('pipeline.stages')} className="flex items-center gap-1.5 w-max pb-1">
+          {tabs.map((x, i) => {
+            const selected = x.key === tab.key;
+            const divider = i > 0 && CLOSED_TABS.has(x.key) !== CLOSED_TABS.has(tabs[i - 1].key);
+            return (
+              <div key={x.key} className="flex items-center gap-1.5">
+                {divider && <span aria-hidden className="w-px h-6 bg-border mx-1" />}
                 <button
                   type="button"
-                  onClick={() => setHiddenStages(new Set())}
-                  className="w-full mt-1 h-8 rounded-md text-xs font-medium text-primary hover:bg-primary/5"
+                  role="tab"
+                  id={`pipeline-tab-${x.key}`}
+                  aria-selected={selected}
+                  aria-controls="pipeline-panel"
+                  onClick={() => selectTab(x.key)}
+                  className={`flex items-center gap-2 h-10 px-3.5 rounded-full text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                    selected ? 'bg-foreground text-background' : 'bg-card text-muted-foreground ring-1 ring-border hover:text-foreground'
+                  }`}
                 >
-                  {t('pipeline.showAllStages')}
+                  <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: x.color }} aria-hidden />
+                  {x.label}
+                  <span className={`text-xs tabular-nums ${selected ? 'opacity-80' : 'opacity-70'}`}>{x.count}</span>
                 </button>
-              )}
-            </PopoverContent>
-          </Popover>
+              </div>
+            );
+          })}
         </div>
       </div>
 
-      {/* Period + Search & Filters */}
-      <Card className="shadow-card rounded-xl border-0 overflow-hidden">
-        <CardContent className="p-3.5 md:p-5 space-y-3 md:space-y-4">
-          <div className="pb-3 md:pb-4 border-b border-border/60">
-            <PeriodFilterBar period={period} setPeriod={setPeriod} periodLabel={periodLabel} isCurrentPeriod={isCurrentPeriod} shiftPeriod={shiftPeriod} />
-          </div>
-
-          <div className="flex flex-col gap-3">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <div className="relative flex-1 min-w-[200px] group">
-                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground transition-colors group-focus-within:text-primary" />
-                <Input
-                  placeholder={t('leads.searchPlaceholder')}
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="pl-10 pr-9 h-12 rounded-full bg-muted/40 border border-transparent focus-visible:bg-card focus-visible:border-primary/30 focus-visible:ring-4 focus-visible:ring-primary/10 transition-all"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery('')}
-                    aria-label={t('pipeline.clearSearch')}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 w-6 h-6 flex items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-
-              {/* Desktop/tablet: compact always-visible Date, plus a single
-                  Filters popover for the remaining category filters. */}
-              <div className="hidden md:flex items-center gap-2 shrink-0">
-                <div className="flex items-center gap-0.5 rounded-lg bg-muted/40 p-1 shrink-0">
-                  <Button variant="ghost" size="icon" className="h-9 w-9 min-h-0 shrink-0" aria-label={t('leads.previousDay')} onClick={() => setDateFilter(shiftDay(dateFilter || todayStr(), -1))}>
-                    <ChevronLeft className="w-4 h-4" />
-                  </Button>
-                  <Input type="date" value={dateFilter} max={todayStr()} onChange={(e) => setDateFilter(e.target.value)} className="h-9 w-[130px] text-sm border-0 bg-transparent shadow-none focus-visible:ring-0" />
-                  <Button
-                    variant="ghost" size="icon" className="h-9 w-9 min-h-0 shrink-0" aria-label={t('leads.nextDay')}
-                    disabled={(dateFilter || todayStr()) >= todayStr()}
-                    onClick={() => setDateFilter(shiftDay(dateFilter || todayStr(), 1))}
-                  >
-                    <ChevronRight className="w-4 h-4" />
-                  </Button>
-                </div>
-                {dateFilter && (
-                  <Button variant="ghost" className="h-9 px-2.5 text-xs font-medium text-primary" onClick={() => setDateFilter('')}>
-                    {t('leads.allDates')}
-                  </Button>
-                )}
-                <Popover>
-                  <PopoverTrigger asChild>
-                    <button
-                      type="button"
-                      className="flex items-center gap-1.5 px-4 h-12 rounded-full border border-border bg-card text-sm font-medium text-foreground hover:bg-muted transition-colors shrink-0"
-                    >
-                      <SlidersHorizontal className="w-4 h-4" />
-                      {t('leads.filters')}
-                      {(projectFilters.length > 0 || deptFilter !== 'all' || teamFilter !== 'all' || agentFilter !== 'all') && (
-                        <span className="w-4 h-4 rounded-full bg-primary text-primary-foreground text-[10px] font-bold flex items-center justify-center">
-                          {[deptFilter, teamFilter, agentFilter].filter((f) => f !== 'all').length + (projectFilters.length > 0 ? 1 : 0)}
-                        </span>
-                      )}
-                    </button>
-                  </PopoverTrigger>
-                  <PopoverContent align="end" className="w-[380px] p-4 space-y-4 max-h-[70vh] overflow-y-auto">
-                    <PipelineFilterFields
-                      deptFilter={deptFilter} setDeptFilter={setDeptFilter}
-                      projectFilters={projectFilters} toggleProjectFilter={toggleProjectFilter} setProjectFilters={setProjectFilters}
-                      teamFilter={teamFilter} setTeamFilter={setTeamFilter}
-                      agentFilter={agentFilter} setAgentFilter={setAgentFilter}
-                      dateFilter={dateFilter} setDateFilter={setDateFilter}
-                      uniqueAgents={uniqueAgents} projectGroups={projectIndex.groups} departments={departments} teamOptions={teamOptions}
-                      showDept={seesAllDepartments(role)} showDate={false}
-                    />
-                  </PopoverContent>
-                </Popover>
-              </div>
-
-              {/* Mobile: single Filters sheet with everything, including Date */}
-              <Sheet>
-                <SheetTrigger asChild>
-                  <button
-                    type="button"
-                    className="md:hidden flex items-center gap-1.5 px-3.5 h-12 rounded-full border border-border bg-card text-sm font-medium text-foreground hover:bg-muted transition-colors shrink-0"
-                  >
-                    <SlidersHorizontal className="w-4 h-4" />
-                    <span className="hidden sm:inline">{t('leads.filters')}</span>
-                    {(projectFilters.length > 0 || deptFilter !== 'all' || teamFilter !== 'all' || agentFilter !== 'all' || dateFilter) && (
-                      <span className="w-4 h-4 rounded-full bg-primary text-primary-foreground text-[10px] font-bold flex items-center justify-center">
-                        {[deptFilter, teamFilter, agentFilter].filter((f) => f !== 'all').length + (projectFilters.length > 0 ? 1 : 0) + (dateFilter ? 1 : 0)}
-                      </span>
-                    )}
-                  </button>
-                </SheetTrigger>
-                <SheetContent side="bottom" className="rounded-t-2xl border-t border-border px-6 pt-6 pb-8 max-h-[85dvh] overflow-y-auto">
-                  <SheetHeader className="pb-4">
-                    <SheetTitle className="flex items-center gap-2 text-base font-semibold">
-                      <Filter className="w-4 h-4 text-primary" /> {t('leads.searchFilterSheetTitle')}
-                    </SheetTitle>
-                  </SheetHeader>
-                  <div className="space-y-5">
-                    <PipelineFilterFields
-                      deptFilter={deptFilter} setDeptFilter={setDeptFilter}
-                      projectFilters={projectFilters} toggleProjectFilter={toggleProjectFilter} setProjectFilters={setProjectFilters}
-                      teamFilter={teamFilter} setTeamFilter={setTeamFilter}
-                      agentFilter={agentFilter} setAgentFilter={setAgentFilter}
-                      dateFilter={dateFilter} setDateFilter={setDateFilter}
-                      uniqueAgents={uniqueAgents} projectGroups={projectIndex.groups} departments={departments} teamOptions={teamOptions}
-                      showDept={seesAllDepartments(role)}
-                    />
-                    <SheetClose asChild>
-                      <button type="button" className="w-full h-12 text-sm font-medium transition-colors rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 active:bg-primary/80">
-                        {t('common.done')}
-                      </button>
-                    </SheetClose>
-                  </div>
-                </SheetContent>
-              </Sheet>
-            </div>
-
-            <div className="flex flex-wrap gap-2">
-              {[
-                ['dept', deptFilter, setDeptFilter, deptFilter !== 'all' ? getDepartmentLabel(deptFilter) : ''],
-                ['team', teamFilter, setTeamFilter, teamFilter !== 'all' ? (teamOptions.find((tm) => tm.id === teamFilter)?.name || '') : ''],
-                ['agent', agentFilter, setAgentFilter, agentFilter],
-              ].map(([key, value, setter, label]) =>
-                value !== 'all' ? (
-                  <button
-                    key={key as string}
-                    type="button"
-                    onClick={() => (setter as (v: string) => void)('all')}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-primary/10 text-primary text-xs font-medium hover:bg-primary/20 active:bg-primary/20 transition-colors"
-                  >
-                    {label as string}
-                    <X className="w-3 h-3" />
-                  </button>
-                ) : null
-              )}
-              {projectFilters.map((p) => (
-                <button
-                  key={`project-${p}`}
-                  type="button"
-                  onClick={() => toggleProjectFilter(p)}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-primary/10 text-primary text-xs font-medium hover:bg-primary/20 active:bg-primary/20 transition-colors"
-                >
-                  {p}
-                  <X className="w-3 h-3" />
-                </button>
-              ))}
-              {dateFilter && (
-                <button
-                  type="button"
-                  onClick={() => setDateFilter('')}
-                  className="md:hidden inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-primary/10 text-primary text-xs font-medium hover:bg-primary/20 active:bg-primary/20 transition-colors"
-                >
-                  {dateFilter}
-                  <X className="w-3 h-3" />
-                </button>
-              )}
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-
-      {visibleColumns.length === 0 ? (
-        <div className="text-center py-16 text-muted-foreground text-sm border-2 border-dashed border-border/40 rounded-xl bg-background/50">
-          {t('pipeline.allStagesHidden')}
+      {/* The selected stage as one list. */}
+      <section id="pipeline-panel" role="tabpanel" aria-labelledby={`pipeline-tab-${tab.key}`} className="space-y-2">
+        <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 sm:gap-3 px-1">
+          <h2 className="text-base font-semibold text-foreground">
+            {tab.label} <span className="text-muted-foreground font-normal tabular-nums">· {activeCount}</span>
+          </h2>
+          {activeTab === UNQUALIFIED && <p className="text-xs text-muted-foreground">{t('pipeline.unqualifiedHint')}</p>}
         </div>
-      ) : (
-        <>
-          {/* Mobile: one stage at a time via a tab strip — stacking all 9
-              columns made the page an enormous scroll on a small screen. */}
-          <div className="md:hidden space-y-3">
-            <div className="relative -mx-4">
-              <div ref={stageScrollRef} onScroll={updateStageScrollEdges} className="px-4 overflow-x-auto">
-                <div className="flex items-center gap-2 w-max pb-1">
-                {visibleColumns.map((col) => {
-                  const color = statusColors[col.status] || FALLBACK_COLOR;
-                  const active = mobileColumn?.status === col.status;
-                  return (
-                    <button
-                      key={col.status}
-                      type="button"
-                      onClick={() => setMobileStage(col.status)}
-                      className="flex items-center gap-1.5 h-10 px-3.5 rounded-full border text-sm font-medium shrink-0 transition-colors"
-                      style={active
-                        ? { backgroundColor: color, borderColor: color, color: '#fff' }
-                        : { backgroundColor: 'hsl(var(--card))', borderColor: 'hsl(var(--border))', color: 'hsl(var(--muted-foreground))' }}
-                    >
-                      {col.label}
-                      <span
-                        className="text-[11px] font-semibold px-1.5 py-0.5 rounded-full tabular-nums"
-                        style={active ? { backgroundColor: 'rgba(255,255,255,0.25)' } : { backgroundColor: 'hsl(var(--muted))' }}
-                      >
-                        {col.leads.length}
-                      </span>
-                    </button>
-                  );
-                })}
-                </div>
-              </div>
-              {stageScrollEdges.left && (
-                <div className="absolute left-0 top-0 bottom-1 w-6 bg-gradient-to-r from-background to-transparent pointer-events-none" />
-              )}
-              {stageScrollEdges.right && (
-                <div className="absolute right-0 top-0 bottom-1 w-6 bg-gradient-to-l from-background to-transparent pointer-events-none" />
-              )}
-            </div>
 
-            <div className="space-y-2.5">
-              {mobileColumn && mobileColumn.leads.length > 0 ? (
-                mobileColumn.leads.map((lead) => (
-                  <PipelineLeadCard
-                    key={lead.id}
-                    lead={lead}
-                    editable={canEditLead(currentUser, { ownerId: lead.owner_id, departmentCode: lead.department_code })}
-                    statusColors={statusColors}
-                    nameOf={nameOf}
-                    navigate={navigate}
-                    openMoveDialog={openMoveDialog}
-                    handleMoveLead={handleMoveLead}
-                    moving={moving}
+        {activeCount === 0 ? (
+          <div className="flex flex-col items-center justify-center py-14 text-center rounded-2xl border border-dashed border-border bg-card">
+            {activeTab === UNQUALIFIED && unqualifiedLoading ? (
+              <Loader2 className="w-5 h-5 animate-spin text-muted-foreground" />
+            ) : (
+              <>
+                <Inbox className="w-8 h-8 text-muted-foreground/50 mb-2" />
+                <p className="text-sm font-medium text-foreground">
+                  {filtersActive ? t('pipeline.noMatches') : activeTab === UNQUALIFIED ? t('pipeline.noUnqualified') : t('pipeline.noLeads')}
+                </p>
+                {filtersActive && <Button variant="link" size="sm" onClick={clearFilters}>{t('pipeline.clearFilters')}</Button>}
+              </>
+            )}
+          </div>
+        ) : (
+          <>
+            <ul className="rounded-2xl border border-border/70 bg-card divide-y divide-border/70 overflow-hidden">
+              {activeTab === UNQUALIFIED
+                ? unqualifiedSorted.slice(0, shown).map((enq) => (
+                  <UnqualifiedEnquiryRow
+                    key={enq.id}
+                    enquiry={enq}
+                    ownerName={nameOf(enq.assigned_to)}
+                    onOpen={() => navigate(`/enquiries?q=${encodeURIComponent(enq.enquiry_no)}`)}
                   />
                 ))
-              ) : (
-                <div className="text-center py-10 text-muted-foreground text-sm border-2 border-dashed border-border/40 rounded-xl bg-background/50">
-                  {lang === 'mm' ? <>{mobileColumn?.label}{t('pipeline.noLeadsInStageSuffix')}</> : <>{t('pipeline.noLeadsInStagePrefix')} {mobileColumn?.label}</>}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Desktop / tablet: the full multi-column board. */}
-          <div className="hidden md:grid gap-4 items-start" style={{ gridTemplateColumns: `repeat(${Math.min(visibleColumns.length, 4)}, minmax(0, 1fr))` }}>
-            {visibleColumns.map((col) => {
-              const columnColor = statusColors[col.status] || FALLBACK_COLOR;
-
-              return (
-                <div key={col.status} className="flex flex-col gap-3 bg-muted/30 p-3 rounded-2xl border border-border/40">
-                  <div
-                    className="flex items-center justify-between px-4 py-3 rounded-xl border transition-all duration-200 shadow-sm"
-                    style={{ borderColor: `${columnColor}40`, backgroundColor: `${columnColor}10` }}
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <div className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: columnColor }} />
-                      <span className="text-sm font-semibold truncate" style={{ color: columnColor }}>{col.label}</span>
-                    </div>
-                    <span className="text-xs font-medium text-muted-foreground bg-background px-2 py-0.5 rounded-full border shadow-sm shrink-0 tabular-nums">{col.leads.length}</span>
-                  </div>
-
-                  <div className="flex flex-col gap-2.5 max-h-[70vh] overflow-y-auto pr-0.5 custom-scrollbar">
-                    {col.leads.map((lead) => (
-                      <PipelineLeadCard
-                        key={lead.id}
-                        lead={lead}
-                        editable={canEditLead(currentUser, { ownerId: lead.owner_id, departmentCode: lead.department_code })}
-                        statusColors={statusColors}
-                        nameOf={nameOf}
-                        navigate={navigate}
-                        openMoveDialog={openMoveDialog}
-                        handleMoveLead={handleMoveLead}
-                        moving={moving}
-                      />
-                    ))}
-
-                    {col.leads.length === 0 && (
-                      <div className="text-center py-8 text-muted-foreground text-sm border-2 border-dashed border-border/40 rounded-xl bg-background/50">
-                        {t('pipeline.noLeads')}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </>
-      )}
-
-      <Dialog open={moveDialogOpen} onOpenChange={setMoveDialogOpen}>
-        <DialogContent className="max-w-[calc(100%-2rem)] md:max-w-sm rounded-2xl">
-          <DialogHeader>
-            <DialogTitle className="text-base font-semibold">{t('pipeline.moveLeadStage')}</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-4 py-2">
-            <p className="text-sm text-muted-foreground leading-relaxed">
-              {lang === 'mm' ? (
-                <><span className="font-semibold text-foreground">{selectedLead?.name}</span> {t('pipeline.moveToWhichStageSuffix')}</>
-              ) : (
-                <>{t('pipeline.moveToWhichStagePrefix')} <span className="font-semibold text-foreground">{selectedLead?.name}</span> {t('pipeline.moveToWhichStageSuffix')}</>
-              )}
-            </p>
-            <Select
-              value={selectedLead?.status || ''}
-              onValueChange={(v) => { if (selectedLead && v !== selectedLead.status) handleMoveLead(selectedLead.id, v); }}
-            >
-              <SelectTrigger className="h-12 rounded-xl"><SelectValue placeholder={t('pipeline.selectStage')} /></SelectTrigger>
-              <SelectContent className="rounded-xl">
-                {LEAD_STAGES.map((s) => (
-                  <SelectItem key={s.value} value={s.value} className="rounded-lg">
-                    <div className="flex items-center gap-2">
-                      <div className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: statusColors[s.value] || '#8FA3BF' }} />
-                      <span className="text-sm font-medium">{enumLabel('stage', s.value, s.label, lang)}</span>
-                    </div>
-                  </SelectItem>
+                : activeLeads.slice(0, shown).map((lead) => (
+                  <LeadRow
+                    key={lead.id}
+                    lead={lead}
+                    ownerName={lead.owner_id ? nameOf(lead.owner_id) : t('leadDetail.unassigned')}
+                    editable={canEditLead(currentUser, { ownerId: lead.owner_id, departmentCode: lead.department_code })}
+                    nextStage={nextStage}
+                    stageLabel={stageLabel}
+                    busy={movingId === lead.id}
+                    onOpen={() => navigate(`/lead/${lead.id}`)}
+                    onMove={(to) => moveLead(lead, to)}
+                  />
                 ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </DialogContent>
-      </Dialog>
+            </ul>
+            {activeCount > shown && (
+              <div className="flex justify-center pt-1">
+                <Button variant="outline" className="rounded-full" onClick={() => setShown((n) => n + PAGE_SIZE)}>
+                  {t('pipeline.showMore').replace('{n}', String(Math.min(PAGE_SIZE, activeCount - shown)))}
+                </Button>
+              </div>
+            )}
+          </>
+        )}
+      </section>
+
+      <p className="text-xs text-muted-foreground px-1">{t('pipeline.earlyStagesNote')}</p>
 
       <SaleDetailsDialog
         lead={saleLead}
-        onOpenChange={(open) => { if (!open) { setSaleLead(null); setSelectedLead(null); } }}
+        onOpenChange={(open) => { if (!open) setSaleLead(null); }}
         onSaved={(saved) => setLeads((prev) => prev.map((l) => (l.id === saved.id ? { ...l, ...saved } : l)))}
       />
     </div>
   );
 }
 
-function PipelineLeadCard({
-  lead, editable, statusColors, nameOf, navigate, openMoveDialog, handleMoveLead, moving,
-}: {
-  lead: Lead;
-  editable: boolean;
-  statusColors: Record<string, string>;
-  nameOf: (id: string) => string;
-  navigate: (path: string) => void;
-  openMoveDialog: (lead: Lead) => void;
-  handleMoveLead: (leadId: string, newStatus: string) => void;
-  moving: boolean;
+// ---------------------------------------------------------------------------
+// Rows — the same two lines for every row:
+//   Name  [badge]                                        [action]
+//   Phone · Project · Owner
+// ---------------------------------------------------------------------------
+
+function RowShell({ title, badge, detail, action, footer, onOpen, ariaLabel }: {
+  title: string;
+  badge: React.ReactNode;
+  detail: string;
+  /** Right-hand side on every screen size (⋯ menu or a chevron). */
+  action: React.ReactNode;
+  /** Optional primary action: under the text on phones, before `action` from sm up. */
+  footer?: React.ReactNode;
+  onOpen: () => void;
+  ariaLabel: string;
 }) {
-  const { t, lang } = useTranslation();
-  const nextStatus = getNextStatus(lead.status);
-  const nextColor = statusColors[nextStatus] || FALLBACK_COLOR;
-  const accentColor = statusColors[lead.status] || FALLBACK_COLOR;
-  const ownerName = lead.owner_id ? nameOf(lead.owner_id) : null;
-  const metaLine = [lead.preferred_project, lead.budget_range, ownerName || (lead.owner_id ? null : t('leadDetail.unassigned'))].filter(Boolean).join(' · ');
-
   return (
-    <Card
-      className="shadow-sm rounded-xl border border-l-4 border-border/60 hover:border-primary/30 hover:shadow-card transition-all duration-200 cursor-pointer active:scale-[0.99] bg-card"
-      style={{ borderLeftColor: accentColor }}
-      onClick={() => navigate(`/lead/${lead.id}`)}
-    >
-      <CardContent className="p-3 space-y-1.5">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-full bg-primary/10 text-primary text-[11px] font-semibold flex items-center justify-center shrink-0">
-            {initialsOf(lead.name)}
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-sm font-semibold text-foreground truncate">{lead.name}</span>
-              <LeadLevelBadge grade={lead.lead_grade} compact />
-            </div>
-            <div className="flex items-center gap-1 text-xs text-muted-foreground">
-              <Phone className="w-3 h-3 shrink-0" /> <span className="truncate">{lead.phone || t('leads.noPhone')}</span>
-            </div>
-          </div>
-        </div>
-        {metaLine && <p className="text-[11px] text-muted-foreground truncate pl-[42px]">{metaLine}</p>}
-
-        {editable && (
-          <div className="flex items-center gap-1.5 pt-1.5 mt-1 border-t border-border/40">
-            <button
-              type="button"
-              onClick={(e) => { e.stopPropagation(); openMoveDialog(lead); }}
-              aria-label={t('pipeline.moveToStage')}
-              title={t('pipeline.moveToStage')}
-              className="w-9 h-9 min-h-0 shrink-0 flex items-center justify-center rounded-lg bg-muted text-muted-foreground hover:bg-muted/80 active:bg-muted/60 transition-colors"
-            >
-              <MoveRight className="w-4 h-4" />
-            </button>
-            {canMoveForward(lead.status) && (
-              <button
-                type="button"
-                onClick={(e) => { e.stopPropagation(); handleMoveLead(lead.id, nextStatus); }}
-                disabled={moving}
-                className="flex-1 h-9 min-h-0 px-2 rounded-lg border text-xs font-medium flex items-center justify-center gap-1 transition-colors disabled:opacity-40"
-                style={{ borderColor: `${nextColor}40`, color: nextColor, backgroundColor: `${nextColor}08` }}
-              >
-                <span className="truncate">{enumLabel('stage', nextStatus, LEAD_STAGES.find((s) => s.value === nextStatus)?.label || nextStatus, lang)}</span> <ArrowRight className="w-3 h-3 shrink-0" />
-              </button>
-            )}
-          </div>
-        )}
-      </CardContent>
-    </Card>
+    <li className="px-4 py-3 hover:bg-muted/40 transition-colors">
+      <div className="flex items-center gap-2">
+        <button type="button" onClick={onOpen} aria-label={ariaLabel} className="flex-1 min-w-0 text-left focus-visible:outline-none focus-visible:underline">
+          <span className="flex items-center gap-2 min-w-0">
+            <span className="truncate text-sm font-semibold text-foreground">{title}</span>
+            <span className="shrink-0">{badge}</span>
+          </span>
+          <span className="block mt-0.5 truncate text-xs text-muted-foreground tabular-nums">{detail}</span>
+        </button>
+        {footer && <div className="hidden sm:block shrink-0">{footer}</div>}
+        <div className="shrink-0">{action}</div>
+      </div>
+      {footer && <div className="sm:hidden mt-0.5 -ml-2 -mb-1">{footer}</div>}
+    </li>
   );
 }
 
-function PipelineFilterFields({
-  deptFilter, setDeptFilter, projectFilters, toggleProjectFilter, setProjectFilters,
-  teamFilter, setTeamFilter, agentFilter, setAgentFilter, dateFilter, setDateFilter,
-  uniqueAgents, projectGroups, departments, teamOptions, showDept = true, showDate = true,
-}: any) {
+function LeadRow({ lead, ownerName, editable, nextStage, stageLabel, busy, onOpen, onMove }: {
+  lead: Lead;
+  ownerName: string;
+  editable: boolean;
+  nextStage: LeadStage | null;
+  stageLabel: (stage: LeadStage) => string;
+  busy: boolean;
+  onOpen: () => void;
+  onMove: (to: LeadStage) => void;
+}) {
   const { t } = useTranslation();
+  const detail = [lead.phone || t('leads.noPhone'), lead.preferred_project, ownerName].filter(Boolean).join(' · ');
+  const moveLabel = nextStage ? t('pipeline.moveToNamed').replace('{stage}', stageLabel(nextStage)) : '';
+
+  const footer = editable && nextStage ? (
+    <Button
+      size="sm"
+      variant="ghost"
+      disabled={busy}
+      onClick={() => onMove(nextStage)}
+      className="h-8 min-h-0 px-2 gap-1.5 text-xs font-medium text-primary hover:text-primary hover:bg-primary/10"
+    >
+      {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+      {moveLabel} <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+    </Button>
+  ) : undefined;
+
+  const action = !editable ? (
+    <ChevronRight className="w-4 h-4 text-muted-foreground" aria-hidden />
+  ) : (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button size="icon" variant="ghost" className="h-8 w-8 min-h-0 rounded-full text-muted-foreground" aria-label={t('pipeline.moveToStage')} disabled={busy}>
+          <MoreHorizontal className="w-4 h-4" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-52">
+        <DropdownMenuLabel className="text-xs font-medium text-muted-foreground">{t('pipeline.moveToStage')}</DropdownMenuLabel>
+        {PIPELINE_STAGES.map((s) => (
+          <DropdownMenuItem key={s.value} disabled={s.value === lead.status} onSelect={() => onMove(s.value)} className="gap-2">
+            <span className="w-4 flex justify-center">{s.value === lead.status && <Check className="w-3.5 h-3.5" />}</span>
+            {stageLabel(s.value)}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
   return (
-    <>
-      {showDept && (
-        <div className="space-y-2">
-          <label className="text-sm font-medium text-foreground">{t('leads.filter.department')}</label>
-          <Select value={deptFilter} onValueChange={setDeptFilter}>
-            <SelectTrigger className="w-full h-12"><SelectValue placeholder={t('leads.filter.selectDepartment')} /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{t('leads.filter.allDepartments')}</SelectItem>
-              {departments.map((d: { code: string; name: string }) => (<SelectItem key={d.code} value={d.code}>{getDepartmentLabel(d.code)}</SelectItem>))}
-            </SelectContent>
-          </Select>
-        </div>
-      )}
-      <ProjectFilterList groups={projectGroups} selected={projectFilters} onToggle={toggleProjectFilter} onClear={() => setProjectFilters([])} />
-      {teamOptions.length > 0 && (
-        <div className="space-y-2">
-          <label className="text-sm font-medium text-foreground">{t('leads.filter.team')}</label>
-          <Select value={teamFilter} onValueChange={setTeamFilter}>
-            <SelectTrigger className="w-full h-12"><SelectValue placeholder={t('leads.filter.selectTeam')} /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{t('leads.filter.allTeams')}</SelectItem>
-              {teamOptions.map((tm: { id: string; name: string }) => (<SelectItem key={tm.id} value={tm.id}>{tm.name}</SelectItem>))}
-            </SelectContent>
-          </Select>
-        </div>
-      )}
-      <div className="space-y-2">
-        <label className="text-sm font-medium text-foreground">{t('leads.filter.salesPerson')}</label>
-        <Select value={agentFilter} onValueChange={setAgentFilter}>
-          <SelectTrigger className="w-full h-12"><SelectValue placeholder={t('leads.filter.selectSalesPerson')} /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">{t('leads.filter.allSalesPeople')}</SelectItem>
-            {uniqueAgents.map((a: string) => (<SelectItem key={a} value={a}>{a}</SelectItem>))}
-          </SelectContent>
-        </Select>
-      </div>
-      {showDate && (
-        <div className="space-y-2">
-          <label className="text-sm font-medium text-foreground">{t('leads.filter.dateAdded')}</label>
-          <div className="flex items-center gap-1.5">
-            <Button
-              type="button" variant="outline" size="icon" className="h-12 w-12 min-h-0 shrink-0" aria-label={t('leads.previousDay')}
-              onClick={() => setDateFilter(shiftDay(dateFilter || todayStr(), -1))}
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </Button>
-            <Input type="date" value={dateFilter} max={todayStr()} onChange={(e) => setDateFilter(e.target.value)} className="w-full h-12 text-sm" />
-            <Button
-              type="button" variant="outline" size="icon" className="h-12 w-12 min-h-0 shrink-0" aria-label={t('leads.nextDay')}
-              disabled={(dateFilter || todayStr()) >= todayStr()}
-              onClick={() => setDateFilter(shiftDay(dateFilter || todayStr(), 1))}
-            >
-              <ChevronRight className="w-4 h-4" />
-            </Button>
-          </div>
-          {dateFilter && (
-            <button type="button" onClick={() => setDateFilter('')} className="text-xs font-medium text-primary">
-              {t('leads.filter.clearShowAllDates')}
-            </button>
-          )}
-        </div>
-      )}
-    </>
+    <RowShell
+      title={lead.name}
+      badge={<LeadLevelBadge grade={lead.lead_grade} compact />}
+      detail={detail}
+      footer={footer}
+      action={action}
+      onOpen={onOpen}
+      ariaLabel={lead.name}
+    />
+  );
+}
+
+function FilterSelect({ label, value, onChange, allLabel, options }: {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  allLabel: string;
+  options: { value: string; label: string }[];
+}) {
+  return (
+    <div className="space-y-2">
+      <label className="text-sm font-medium text-foreground">{label}</label>
+      <Select value={value} onValueChange={onChange}>
+        <SelectTrigger className="w-full h-11"><SelectValue /></SelectTrigger>
+        <SelectContent className="max-h-80">
+          <SelectItem value="all">{allLabel}</SelectItem>
+          {options.map((o) => (<SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>))}
+        </SelectContent>
+      </Select>
+    </div>
   );
 }

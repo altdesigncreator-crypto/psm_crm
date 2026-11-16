@@ -90,7 +90,8 @@ export function attributeEnquiry(
 /** Why an enquiry counted in the period has no matching lead in the same
  * project and period. */
 export type EnquiryOnlyReason =
-  | 'open'            // not converted yet — still pending/accepted
+  | 'open'            // not converted yet — pending, contacted, or waiting for unqualified review
+  | 'unqualified'     // an admin confirmed it isn't a real prospect
   | 'closedNoLead'    // completed without ever becoming a lead
   | 'leadOtherPeriod' // converted, but the lead was created outside the period
   | 'leadNoProject'   // converted into a lead with no preferred project
@@ -105,7 +106,7 @@ export type LeadOnlyReason =
   | 'enquiryOtherProject'; // its enquiry is counted under another project
 
 /** Display order: most common and most actionable first. */
-export const ENQUIRY_ONLY_REASONS: EnquiryOnlyReason[] = ['open', 'closedNoLead', 'leadOtherPeriod', 'leadNoProject', 'duplicate', 'leadHidden'];
+export const ENQUIRY_ONLY_REASONS: EnquiryOnlyReason[] = ['open', 'unqualified', 'closedNoLead', 'leadOtherPeriod', 'leadNoProject', 'duplicate', 'leadHidden'];
 export const LEAD_ONLY_REASONS: LeadOnlyReason[] = ['noEnquiry', 'enquiryOtherPeriod', 'enquiryOtherProject'];
 
 /** How an enquiry count and a lead count relate. The two are counted
@@ -131,11 +132,11 @@ export interface Reconciliation {
 
 const emptyReconciliation = (): Reconciliation => ({
   shared: 0,
-  enquiryOnly: { open: 0, closedNoLead: 0, leadOtherPeriod: 0, leadNoProject: 0, leadHidden: 0, duplicate: 0 },
+  enquiryOnly: { open: 0, unqualified: 0, closedNoLead: 0, leadOtherPeriod: 0, leadNoProject: 0, leadHidden: 0, duplicate: 0 },
   leadOnly: { noEnquiry: 0, enquiryOtherPeriod: 0, enquiryOtherProject: 0 },
   members: {
     shared: [],
-    enquiryOnly: { open: [], closedNoLead: [], leadOtherPeriod: [], leadNoProject: [], leadHidden: [], duplicate: [] },
+    enquiryOnly: { open: [], unqualified: [], closedNoLead: [], leadOtherPeriod: [], leadNoProject: [], leadHidden: [], duplicate: [] },
     leadOnly: { noEnquiry: [], enquiryOtherPeriod: [], enquiryOtherProject: [] },
   },
 });
@@ -151,8 +152,13 @@ export interface ProjectStats {
   enquiriesPrev: number;
   /** Enquiries in the period that were converted into a lead. */
   convertedEnquiries: number;
+  /** Qualified leads: every lead is one (it came from a contacted enquiry). */
   leads: number;
   leadsPrev: number;
+  /** Enquiries in the period an admin confirmed as unqualified. Pending
+   * reviews aren't counted: they're a work queue, not an outcome. */
+  unqualified: number;
+  unqualifiedPrev: number;
   sold: number;
   revenue: number;
   leadSources: Map<string, number>;
@@ -173,6 +179,8 @@ export interface InsightsResult {
     convertedEnquiries: number;
     leads: number;
     leadsPrev: number;
+    unqualified: number;
+    unqualifiedPrev: number;
     sold: number;
     revenue: number;
     /** Enquiries in the period that could be tied to a project. */
@@ -239,7 +247,7 @@ export function computeProjectInsights(
         label,
         variants: index.groups.find((g) => g.label === label)?.variants ?? [],
         enquiries: 0, enquiriesPrev: 0, convertedEnquiries: 0,
-        leads: 0, leadsPrev: 0, sold: 0, revenue: 0,
+        leads: 0, leadsPrev: 0, unqualified: 0, unqualifiedPrev: 0, sold: 0, revenue: 0,
         leadSources: new Map(), enquirySources: new Map(), statuses: new Map(), grades: new Map(),
         trend: months.map((month) => ({ month, enquiries: 0, leads: 0 })),
         reconciliation: emptyReconciliation(),
@@ -254,8 +262,8 @@ export function computeProjectInsights(
   };
 
   const totals: InsightsResult['totals'] = {
-    enquiries: 0, enquiriesPrev: 0, convertedEnquiries: 0, leads: 0, leadsPrev: 0, sold: 0, revenue: 0,
-    attributedEnquiries: 0, attributedByConversion: 0, attributedByProject: 0, attributedByMessage: 0,
+    enquiries: 0, enquiriesPrev: 0, convertedEnquiries: 0, leads: 0, leadsPrev: 0, unqualified: 0, unqualifiedPrev: 0,
+    sold: 0, revenue: 0, attributedEnquiries: 0, attributedByConversion: 0, attributedByProject: 0, attributedByMessage: 0,
   };
   const sourceTotals = new Map<string, { leads: number; enquiries: number }>();
   const bumpSource = (src: string, field: 'leads' | 'enquiries') => {
@@ -286,7 +294,7 @@ export function computeProjectInsights(
     const r = reconFor(label);
     const place = (reason: EnquiryOnlyReason) => { r.enquiryOnly[reason] += 1; r.members.enquiryOnly[reason].push(enq.id); };
     if (!enq.converted_lead_id) {
-      place(enq.status === 'completed' ? 'closedNoLead' : 'open');
+      place(enq.status === 'completed' ? 'closedNoLead' : enq.status === 'unqualified' ? 'unqualified' : 'open');
       return;
     }
     const lead = leadInfo.get(enq.converted_lead_id);
@@ -348,6 +356,7 @@ export function computeProjectInsights(
     const current = inRange(enq.created_at, range);
     const previous = !!prevRange && inRange(enq.created_at, prevRange);
     const isConverted = !!enq.converted_lead_id;
+    const isUnqualified = enq.status === 'unqualified';
     const src = sourceKey(enq.source);
 
     if (enq.converted_lead_id) {
@@ -358,6 +367,7 @@ export function computeProjectInsights(
     if (current) {
       totals.enquiries += 1;
       if (isConverted) totals.convertedEnquiries += 1;
+      if (isUnqualified) totals.unqualified += 1;
       if (via === 'lead') { totals.attributedEnquiries += 1; totals.attributedByConversion += 1; }
       else if (via === 'project') { totals.attributedEnquiries += 1; totals.attributedByProject += 1; }
       else if (via === 'message') { totals.attributedEnquiries += 1; totals.attributedByMessage += 1; }
@@ -365,15 +375,22 @@ export function computeProjectInsights(
       classifyEnquiry(enq, ALL);
       labels.forEach((label) => classifyEnquiry(enq, label));
     }
-    if (previous) totals.enquiriesPrev += 1;
+    if (previous) {
+      totals.enquiriesPrev += 1;
+      if (isUnqualified) totals.unqualifiedPrev += 1;
+    }
 
     for (const label of labels) {
       const s = statsFor(label);
       addTrend(s, enq.created_at, 'enquiries');
-      if (previous) s.enquiriesPrev += 1;
+      if (previous) {
+        s.enquiriesPrev += 1;
+        if (isUnqualified) s.unqualifiedPrev += 1;
+      }
       if (!current) continue;
       s.enquiries += 1;
       if (isConverted) s.convertedEnquiries += 1;
+      if (isUnqualified) s.unqualified += 1;
       bump(s.enquirySources, src);
     }
   }

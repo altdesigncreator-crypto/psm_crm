@@ -7,7 +7,7 @@ import { Doughnut } from 'react-chartjs-2';
 import {
   Users, PhoneCall, Activity, Clock,
   ChevronRight, Download, FileSpreadsheet, FileText as FileTextIcon, File as FilePdf,
-  CheckCircle2, Percent, PieChart, BarChart3, Star, ArrowUp, ArrowDown, CalendarDays, Calendar, Building2, Home, Minus,
+  CheckCircle2, Percent, PieChart, BarChart3, Star, ArrowUp, ArrowDown, CalendarDays, Calendar, Building2, Home, Minus, ShieldAlert,
   type LucideIcon,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -249,6 +249,8 @@ export default function Dashboard() {
   // Just counts, not the full row set the Enquiries page needs — head-only
   // count queries avoid pulling every enquiry's data onto Dashboard.
   const [enquiryCounts, setEnquiryCounts] = useState<Record<EnquiryCategory, number>>({ condo: 0, house_land: 0 });
+  // Enquiries an admin confirmed as unqualified (never became leads).
+  const [unqualifiedCount, setUnqualifiedCount] = useState(0);
   useEffect(() => {
     if (!user) return;
     let active = true;
@@ -261,8 +263,16 @@ export default function Dashboard() {
       return count || 0;
     };
     const fetchCount = async () => {
-      const [condo, house_land] = await Promise.all([countFor('condo'), countFor('house_land')]);
-      if (active) setEnquiryCounts({ condo, house_land });
+      let unqualifiedQuery = supabase.from('enquiries').select('id', { count: 'exact', head: true }).eq('status', 'unqualified');
+      if (!canAssignEnq) unqualifiedQuery = unqualifiedQuery.eq('assigned_to', user.id);
+      const [condo, house_land, unqualified] = await Promise.all([
+        countFor('condo'), countFor('house_land'),
+        unqualifiedQuery.then(({ count, error }) => {
+          if (error) console.error('Dashboard unqualified count failed:', error.message);
+          return count || 0;
+        }),
+      ]);
+      if (active) { setEnquiryCounts({ condo, house_land }); setUnqualifiedCount(unqualified); }
     };
     fetchCount();
 
@@ -431,10 +441,9 @@ export default function Dashboard() {
       </div>
 
       {/* KPI Cards — each links through to a pre-filtered list, so a count
-          is never a dead end. 7 tiles: 2-up on phones and 4-up on
-          tablets/laptops (the last one spans 2 so neither grid has a hole),
-          one row on wide screens. */}
-      <div className="grid grid-cols-2 md:grid-cols-4 2xl:grid-cols-7 gap-3 md:gap-4">
+          is never a dead end. 8 tiles: 2-up on phones and 4-up on
+          tablets/laptops (both without a hole), one row on wide screens. */}
+      <div className="grid grid-cols-2 md:grid-cols-4 2xl:grid-cols-8 gap-3 md:gap-4">
         <KpiCard
           label={t('dashboard.condoEnquiries')} value={enquiryCounts.condo.toLocaleString()}
           icon={Building2} accent="#0284C7" caption={t('dashboard.totalEnquiriesCaption')}
@@ -449,6 +458,11 @@ export default function Dashboard() {
           label={t('dashboard.totalLeads')} value={totalLeads.toLocaleString()}
           icon={Users} accent="#0463CA" delta={deltas.total} trend={sparklines.total} caption={t('dashboard.vsLastMonth')}
           onOpen={() => navigate('/leads')}
+        />
+        <KpiCard
+          label={t('dashboard.unqualifiedLeads')} value={unqualifiedCount.toLocaleString()}
+          icon={ShieldAlert} accent="#DC2626" caption={t('dashboard.totalEnquiriesCaption')}
+          onOpen={() => navigate('/leads?view=unqualified')}
         />
         <KpiCard
           label={t('dashboard.followUp')} value={followUpCount.toLocaleString()}
@@ -469,7 +483,6 @@ export default function Dashboard() {
           label={t('dashboard.conversionRate')} value={`${conversionRate}%`}
           icon={Percent} accent="#F59E0B" delta={deltas.conversion} trend={sparklines.conversion} caption={t('dashboard.vsLastMonth')}
           onOpen={() => navigate('/kpi-board')}
-          className="col-span-2 2xl:col-span-1"
         />
       </div>
 

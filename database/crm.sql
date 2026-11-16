@@ -65,7 +65,8 @@ do $$ begin
   create type notification_type as enum (
     'new_lead_assigned', 'followup_reminder', 'appointment_reminder',
     'site_visit_reminder', 'booking_confirmation', 'warning_notification',
-    'checkin_reminder', 'new_enquiry_assigned', 'enquiry_accepted', 'enquiry_completed'
+    'checkin_reminder', 'new_enquiry_assigned', 'enquiry_accepted', 'enquiry_completed',
+    'enquiry_unqualified_requested', 'enquiry_unqualified_reviewed'
   );
 exception when duplicate_object then null; end $$;
 
@@ -75,17 +76,23 @@ exception when duplicate_object then null; end $$;
 alter type notification_type add value if not exists 'new_enquiry_assigned';
 alter type notification_type add value if not exists 'enquiry_accepted';
 alter type notification_type add value if not exists 'enquiry_completed';
+alter type notification_type add value if not exists 'enquiry_unqualified_requested';
+alter type notification_type add value if not exists 'enquiry_unqualified_reviewed';
 
 do $$ begin
   create type appt_status as enum ('scheduled', 'completed', 'missed', 'cancelled');
 exception when duplicate_object then null; end $$;
 
 -- Enquiries sit in front of Leads: Admin logs one and assigns it directly to
--- a Manager or Sales Person, who works it themselves end to end (accept,
--- contact, convert) — no decline/reassign step by design.
+-- a Manager or Sales Person, who works it themselves end to end: Contacted
+-- ('accepted'), then Turn to Lead ('completed') or Unqualified, which an
+-- admin confirms ('unqualified_pending' -> 'unqualified', see section 25).
+-- No decline/reassign step by design.
 do $$ begin
-  create type enquiry_status as enum ('pending', 'accepted', 'completed');
+  create type enquiry_status as enum ('pending', 'accepted', 'unqualified_pending', 'unqualified', 'completed');
 exception when duplicate_object then null; end $$;
+alter type enquiry_status add value if not exists 'unqualified_pending' after 'accepted';
+alter type enquiry_status add value if not exists 'unqualified' after 'unqualified_pending';
 
 -- =============================================================================
 -- 2. CORE TABLES
@@ -215,7 +222,6 @@ insert into public.permissions (key, category, scopes, sort_order, description, 
   ('reports.team_activity',    'reports',    '{all}',                     420, 'Team activity', 'access'),
   ('reports.project_insights', 'reports',    '{all}',                     430, 'Project insights', 'access'),
   ('catalog.manage',           'system',     '{branch,all}',                     510, 'Manage the project and lead-source lists', 'access'),
-  ('map.manage',               'system',     '{all}',                     520, 'Edit or delete anyone''s map pins', 'access'),
   ('system.configure',         'system',     '{all}',                     530, 'Departments, attendance windows, system settings and backups', 'access'),
   ('audit.view',               'system',     '{all}',                     540, 'Read the audit log', 'access'),
   ('roles.manage',             'system',     '{all}',                     550, 'Create and edit roles and their permissions', 'access')
@@ -251,7 +257,7 @@ from (values
   ('super_admin', 'teams.view', 'all'), ('super_admin', 'teams.manage', 'all'),
   ('super_admin', 'reports.kpi', 'all'), ('super_admin', 'reports.team_activity', 'all'),
   ('super_admin', 'reports.project_insights', 'all'),
-  ('super_admin', 'catalog.manage', 'all'), ('super_admin', 'map.manage', 'all'),
+  ('super_admin', 'catalog.manage', 'all'),
   ('super_admin', 'system.configure', 'all'), ('super_admin', 'audit.view', 'all'),
   ('super_admin', 'roles.manage', 'all'),
   -- Admin: their own department.
@@ -2168,58 +2174,11 @@ do $$ begin
 end $$;
 
 -- =============================================================================
--- 17. PSM MAP PINS — lightweight location annotations staff drop on the
--- PSM Map tab. Independent of psm-map's own parcel data (a separate
--- product/database reached via API key, not Supabase Auth) — these are the
--- CRM's own markers: visible to every signed-in staff member, but only
--- editable/removable by whoever created them (or Boss/Super Admin).
--- Replaces the earlier "edit a parcel" feature, which wrote to psm-map's
--- database but never showed up again in this CRM's own (static-snapshot)
--- map view — these pins live in the CRM's own database instead, so what
--- you create here is what you see here.
+-- 17. (removed) PSM MAP PINS — the PSM Map feature and its public.map_pins
+-- table were removed (supabase/migrations/20261115140000_remove_psm_map.sql).
+-- Number kept so the later section numbers referenced around the codebase
+-- stay valid.
 -- =============================================================================
-create table if not exists public.map_pins (
-  id           uuid primary key default gen_random_uuid(),
-  lat          double precision not null,
-  lng          double precision not null,
-  description  text not null,
-  created_by   uuid not null references public.profiles(id),
-  created_at   timestamptz not null default now()
-);
-
-create index if not exists idx_map_pins_created_by on public.map_pins(created_by);
-
-alter table public.map_pins enable row level security;
-
--- Every signed-in staff member sees every pin — these are shared map notes,
--- not private to whoever dropped them.
-drop policy if exists map_pins_select on public.map_pins;
-create policy map_pins_select on public.map_pins for select
-  to authenticated using (true);
-
-drop policy if exists map_pins_insert on public.map_pins;
-create policy map_pins_insert on public.map_pins for insert
-  to authenticated with check (created_by = auth.uid());
-
-drop policy if exists map_pins_update on public.map_pins;
-create policy map_pins_update on public.map_pins for update
-  to authenticated using (created_by = auth.uid() or public.has_permission('map.manage'));
-
-drop policy if exists map_pins_delete on public.map_pins;
-create policy map_pins_delete on public.map_pins for delete
-  to authenticated using (created_by = auth.uid() or public.has_permission('map.manage'));
-
--- Realtime so a pin dropped by one staff member appears live on everyone
--- else's already-open map, matching the rest of the app's live-update
--- conventions (leads, notifications, etc.).
-do $$ begin
-  if not exists (
-    select 1 from pg_publication_tables
-    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'map_pins'
-  ) then
-    execute 'alter publication supabase_realtime add table public.map_pins';
-  end if;
-end $$;
 
 -- =============================================================================
 -- 18. WEB PUSH SUBSCRIPTIONS — lets the System Banner Admin send a real
@@ -2974,7 +2933,7 @@ insert into public.role_defaults (role_key, name, name_mm, rank, requires_depart
      "staff.manage": "all", "staff.warn": "all", "staff.notify": "all",
      "attendance.manage": "all", "attendance.delete": "all", "teams.view": "all",
      "teams.manage": "all", "reports.kpi": "all", "reports.team_activity": "all",
-     "reports.project_insights": "all", "catalog.manage": "all", "map.manage": "all",
+     "reports.project_insights": "all", "catalog.manage": "all",
      "system.configure": "all", "audit.view": "all", "roles.manage": "all"}'),
   ('admin', 'Admin', 'Admin', 20, true,
    '{"leads.view": "department", "leads.edit": "department", "leads.followup": "department",
@@ -3068,3 +3027,266 @@ create policy branches_select on public.branches for select to authenticated usi
 drop policy if exists branches_write on public.branches;
 create policy branches_write on public.branches for all
   to authenticated using (public.has_permission('system.configure')) with check (public.has_permission('system.configure'));
+
+
+-- =============================================================================
+-- 25. ENQUIRY QUALIFICATION — Contacted, then Turn to Lead or Unqualified
+-- (an admin confirms). Mirrors
+-- supabase/migrations/20261115115900_enquiry_qualification_enums.sql (enum
+-- values, in section 1 above) and
+-- supabase/migrations/20261115120000_enquiry_qualification.sql; see that
+-- file's header for the flow.
+-- =============================================================================
+
+-- 1. Columns -------------------------------------------------------------------
+-- The latest request and its review. Each one is also written to audit_logs,
+-- so the history of an enquiry marked more than once is kept there.
+
+alter table public.enquiries
+  add column if not exists unqualified_reason       text,
+  add column if not exists unqualified_note         text,
+  add column if not exists unqualified_requested_by uuid references public.profiles(id) on delete set null,
+  add column if not exists unqualified_requested_at timestamptz,
+  add column if not exists unqualified_reviewed_by  uuid references public.profiles(id) on delete set null,
+  add column if not exists unqualified_reviewed_at  timestamptz,
+  add column if not exists unqualified_review_note  text;
+
+alter table public.enquiries drop constraint if exists enquiries_unqualified_reason_check;
+alter table public.enquiries add constraint enquiries_unqualified_reason_check check (
+  unqualified_reason is null
+  or unqualified_reason in ('wrong_number', 'unreachable', 'fake_info', 'just_browsing', 'duplicate', 'other')
+);
+
+-- An enquiry in either unqualified state always says why and when; an
+-- approved one always says when it was reviewed.
+alter table public.enquiries drop constraint if exists enquiries_unqualified_complete;
+alter table public.enquiries add constraint enquiries_unqualified_complete check (
+  (status not in ('unqualified_pending', 'unqualified')
+     or (unqualified_reason is not null and unqualified_requested_at is not null))
+  and (status <> 'unqualified' or unqualified_reviewed_at is not null)
+);
+
+create index if not exists idx_enquiries_unqualified_pending
+  on public.enquiries (unqualified_requested_at) where status = 'unqualified_pending';
+
+
+-- 2. Permission ------------------------------------------------------------------
+
+insert into public.permissions (key, category, scopes, sort_order, description, kind) values
+  ('enquiries.review_unqualified', 'enquiries', '{department,branch,all}', 145,
+   'Approve or reject enquiries a salesperson marked unqualified', 'access')
+on conflict (key) do update
+  set category = excluded.category, scopes = excluded.scopes,
+      sort_order = excluded.sort_order, description = excluded.description, kind = excluded.kind;
+
+insert into public.role_permissions (role_key, permission_key, scope)
+select v.role_key, 'enquiries.review_unqualified', v.scope
+from (values ('super_admin', 'all'), ('admin', 'department')) as v(role_key, scope)
+where exists (select 1 from public.roles r where r.key = v.role_key)
+on conflict (role_key, permission_key) do nothing;
+
+-- Factory defaults, so "Reset to default" on these roles keeps the grant.
+update public.role_defaults set grants = grants || '{"enquiries.review_unqualified": "all"}'::jsonb
+where role_key = 'super_admin' and grants <> '{}'::jsonb;
+update public.role_defaults set grants = grants || '{"enquiries.review_unqualified": "department"}'::jsonb
+where role_key = 'admin';
+
+
+-- 3. Guard -----------------------------------------------------------------------
+
+create or replace function public.guard_enquiry_qualification() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  -- The two functions below, and the service role / SQL editor.
+  if coalesce(current_setting('psm.enquiry_review', true), '') = 'on' or auth.uid() is null then
+    return new;
+  end if;
+
+  if tg_op = 'INSERT' then
+    if new.status in ('unqualified_pending', 'unqualified')
+       or new.unqualified_reason is not null or new.unqualified_requested_at is not null
+       or new.unqualified_reviewed_at is not null then
+      raise exception 'A new enquiry can''t start as unqualified.' using errcode = '42501';
+    end if;
+    return new;
+  end if;
+
+  if (new.unqualified_reason, new.unqualified_note, new.unqualified_requested_by, new.unqualified_requested_at,
+      new.unqualified_reviewed_by, new.unqualified_reviewed_at, new.unqualified_review_note)
+     is distinct from
+     (old.unqualified_reason, old.unqualified_note, old.unqualified_requested_by, old.unqualified_requested_at,
+      old.unqualified_reviewed_by, old.unqualified_reviewed_at, old.unqualified_review_note) then
+    raise exception 'Use Unqualified, Approve or Reject to change this.' using errcode = '42501';
+  end if;
+
+  if new.status is distinct from old.status then
+    if old.status = 'unqualified_pending' then
+      raise exception 'This enquiry is waiting for an admin to review it.' using errcode = '42501';
+    end if;
+    if old.status = 'unqualified' then
+      raise exception 'This enquiry was closed as unqualified.' using errcode = '42501';
+    end if;
+    if new.status in ('unqualified_pending', 'unqualified') then
+      raise exception 'Use Unqualified to mark this enquiry.' using errcode = '42501';
+    end if;
+    if new.status = 'completed' and old.status <> 'accepted' then
+      raise exception 'Only a contacted enquiry can be turned into a lead.' using errcode = '42501';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_enquiries_guard_qualification on public.enquiries;
+create trigger trg_enquiries_guard_qualification before insert or update on public.enquiries
+  for each row execute function public.guard_enquiry_qualification();
+
+
+-- 4. Who is told about an assignee's request ----------------------------------------
+-- Active people whose enquiries.review_unqualified scope covers the
+-- assignee's department (the rule review_enquiry_unqualified() enforces).
+-- The owner role holds every permission implicitly, so it is only told when
+-- nobody holds an explicit grant there; it can still review at any time.
+
+create or replace function public.enquiry_unqualified_reviewers(p_assignee uuid) returns setof uuid
+language sql stable security definer set search_path = public as $$
+  with a as (select public.profile_department(p_assignee) as dept),
+  covering as (
+    select p.id, r.is_owner
+    from public.profiles p
+    join public.roles r on r.key = p.role
+    cross join a
+    cross join lateral (select public.user_scope(p.id, 'enquiries.review_unqualified') as s) sc
+    where p.status = 'active'
+      and (sc.s >= public.scope_rank('all')
+           or (sc.s >= public.scope_rank('branch') and public.department_branch(p.department_code) = public.department_branch(a.dept))
+           or (sc.s >= public.scope_rank('department') and p.department_code = a.dept))
+  )
+  select id from covering
+  where not is_owner or not exists (select 1 from covering where not is_owner);
+$$;
+revoke execute on function public.enquiry_unqualified_reviewers(uuid) from public, anon, authenticated;
+
+create or replace function public.unqualified_reason_label(p_reason text) returns text
+language sql immutable as $$
+  select case p_reason
+    when 'wrong_number'  then 'Wrong number'
+    when 'unreachable'   then 'Can''t be contacted'
+    when 'fake_info'     then 'Fake information'
+    when 'just_browsing' then 'Just browsing'
+    when 'duplicate'     then 'Duplicate'
+    else 'Other' end;
+$$;
+
+
+-- 5. Mark unqualified (the assignee) -------------------------------------------------
+
+create or replace function public.mark_enquiry_unqualified(p_enquiry uuid, p_reason text, p_note text)
+returns public.enquiries
+language plpgsql security definer set search_path = public as $$
+declare
+  e public.enquiries;
+  v_note text := nullif(btrim(coalesce(p_note, '')), '');
+begin
+  if p_reason is null or p_reason not in ('wrong_number', 'unreachable', 'fake_info', 'just_browsing', 'duplicate', 'other') then
+    raise exception 'Choose why the enquiry is unqualified.' using errcode = '22023';
+  end if;
+  if length(coalesce(v_note, '')) < 10 then
+    raise exception 'Describe what happened in at least 10 characters.' using errcode = '22023';
+  end if;
+
+  select * into e from public.enquiries where id = p_enquiry for update;
+  if not found then
+    raise exception 'Enquiry not found.' using errcode = 'P0002';
+  end if;
+  if e.assigned_to is distinct from auth.uid() or not public.has_permission('enquiries.view') then
+    raise exception 'Only the salesperson it''s assigned to can mark it unqualified.' using errcode = '42501';
+  end if;
+  if e.status = 'pending' then
+    raise exception 'Mark the enquiry as contacted first.' using errcode = '22023';
+  end if;
+  if e.status <> 'accepted' then
+    raise exception 'This enquiry can no longer be marked unqualified.' using errcode = '22023';
+  end if;
+
+  perform set_config('psm.enquiry_review', 'on', true);
+  update public.enquiries
+     set status = 'unqualified_pending',
+         unqualified_reason = p_reason, unqualified_note = v_note,
+         unqualified_requested_by = auth.uid(), unqualified_requested_at = now(),
+         unqualified_reviewed_by = null, unqualified_reviewed_at = null, unqualified_review_note = null
+   where id = e.id
+  returning * into e;
+  perform set_config('psm.enquiry_review', 'off', true);
+
+  insert into public.notifications (recipient_id, type, title, body, related_enquiry_id)
+  select r, 'enquiry_unqualified_requested', 'Unqualified enquiry to review',
+         e.name || ' (' || e.enquiry_no || ') · ' || public.unqualified_reason_label(p_reason), e.id
+  from public.enquiry_unqualified_reviewers(e.assigned_to) r
+  where r <> auth.uid();
+
+  insert into public.audit_logs (action, target_table, target_id, performed_by, new_value)
+  values ('enquiry_unqualified_requested', 'enquiries', e.id, auth.uid(),
+          jsonb_build_object('reason', p_reason, 'note', v_note));
+  return e;
+end;
+$$;
+
+
+-- 6. Review (an admin) ------------------------------------------------------------------
+
+create or replace function public.review_enquiry_unqualified(p_enquiry uuid, p_approve boolean, p_note text default null)
+returns public.enquiries
+language plpgsql security definer set search_path = public as $$
+declare
+  e public.enquiries;
+  v_note text := nullif(btrim(coalesce(p_note, '')), '');
+  v_requester uuid;
+begin
+  if p_approve is null then
+    raise exception 'Approve or reject.' using errcode = '22023';
+  end if;
+
+  select * into e from public.enquiries where id = p_enquiry for update;
+  if not found then
+    raise exception 'Enquiry not found.' using errcode = 'P0002';
+  end if;
+  if not public.person_in_scope((select public.my_scope('enquiries.review_unqualified')), e.assigned_to,
+                                public.profile_department(e.assigned_to)) then
+    raise exception 'You can''t review this enquiry.' using errcode = '42501';
+  end if;
+  if e.status <> 'unqualified_pending' then
+    raise exception 'This enquiry isn''t waiting for review any more.' using errcode = '22023';
+  end if;
+  v_requester := coalesce(e.unqualified_requested_by, e.assigned_to);
+  if v_requester = auth.uid() then
+    raise exception 'You can''t review your own request.' using errcode = '42501';
+  end if;
+  if not p_approve and length(coalesce(v_note, '')) < 3 then
+    raise exception 'Tell the salesperson why it is a real customer.' using errcode = '22023';
+  end if;
+
+  perform set_config('psm.enquiry_review', 'on', true);
+  update public.enquiries
+     set status = case when p_approve then 'unqualified' else 'accepted' end::public.enquiry_status,
+         unqualified_reviewed_by = auth.uid(), unqualified_reviewed_at = now(), unqualified_review_note = v_note
+   where id = e.id
+  returning * into e;
+  perform set_config('psm.enquiry_review', 'off', true);
+
+  insert into public.notifications (recipient_id, type, title, body, related_enquiry_id)
+  values (v_requester, 'enquiry_unqualified_reviewed',
+          case when p_approve then 'Unqualified enquiry approved'
+               else 'Not unqualified: keep working this enquiry' end,
+          e.name || ' (' || e.enquiry_no || ')' || coalesce(' · ' || v_note, ''), e.id);
+
+  insert into public.audit_logs (action, target_table, target_id, performed_by, new_value)
+  values (case when p_approve then 'enquiry_unqualified_approved' else 'enquiry_unqualified_rejected' end,
+          'enquiries', e.id, auth.uid(),
+          jsonb_build_object('reason', e.unqualified_reason, 'note', v_note, 'requested_by', v_requester));
+  return e;
+end;
+$$;
+
+grant execute on function public.mark_enquiry_unqualified(uuid, text, text) to authenticated;
+grant execute on function public.review_enquiry_unqualified(uuid, boolean, text) to authenticated;
