@@ -5,7 +5,6 @@ import { toast } from 'sonner';
 import {
   diagnoseError,
   getStoredLang,
-  SUPPORT_PHONE_DISPLAY,
   SUPPORT_VIBER_URL,
 } from '@/lib/errorDiagnostics';
 import { showDiagnosticErrorToast } from '@/lib/errorToast';
@@ -145,7 +144,7 @@ export default function GlobalErrorMonitor() {
           className="inline-flex items-center gap-1.5 rounded-lg bg-[#7360F2] hover:bg-[#5F4CD6] text-white text-[11px] font-semibold px-2.5 py-1.5 min-h-[32px] shrink-0 transition-colors"
         >
           <ViberIcon className="h-3.5 w-3.5" />
-          <span>{SUPPORT_PHONE_DISPLAY}</span>
+          <span>Viber Support</span>
         </a>
       </div>
     </div>

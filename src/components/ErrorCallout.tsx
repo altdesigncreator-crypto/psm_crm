@@ -3,7 +3,6 @@ import { AlertCircle, Clock, RefreshCw, ShieldAlert, WifiOff } from 'lucide-reac
 import {
   diagnoseError,
   getStoredLang,
-  SUPPORT_PHONE_DISPLAY,
   SUPPORT_VIBER_URL,
   type ErrorCategory,
 } from '@/lib/errorDiagnostics';
@@ -34,7 +33,7 @@ function getCategoryIcon(category: ErrorCategory) {
 /**
  * Compact, high-craft inline error card for forms and embedded panels (e.g.
  * Login, Update check). Shows WHY the error occurred, HOW to fix it, an
- * optional retry button, and a direct 1-tap Viber Support link (09787950760).
+ * optional retry button, and a direct 1-tap Viber Support link.
  */
 export default function ErrorCallout({ error, lang, onRetry, className = '' }: ErrorCalloutProps) {
   const activeLang = lang ?? getStoredLang();
@@ -86,9 +85,7 @@ export default function ErrorCallout({ error, lang, onRetry, className = '' }: E
         >
           <ViberIcon className="h-3.5 w-3.5 shrink-0" />
           <span>
-            {isMm
-              ? `Viber Support (${SUPPORT_PHONE_DISPLAY})`
-              : `Contact Support on Viber (${SUPPORT_PHONE_DISPLAY})`}
+            {isMm ? 'Viber ဖြင့် ဆက်သွယ်ပါ' : 'Contact Support on Viber'}
           </span>
         </a>
 

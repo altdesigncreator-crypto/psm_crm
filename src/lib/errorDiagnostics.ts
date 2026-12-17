@@ -1,11 +1,8 @@
 import { APP_BUILD } from '@/lib/appUpdate';
 import type { Lang } from '@/lib/translations';
 
-export const SUPPORT_PHONE_DISPLAY = '09787950760';
-export const SUPPORT_PHONE_E164 = '+959787950760';
 /** Opens the Viber app directly to a 1-on-1 chat with PSM CRM Support. */
 export const SUPPORT_VIBER_URL = 'viber://chat?number=%2B959787950760';
-export const SUPPORT_TEL_URL = 'tel:+959787950760';
 
 export type ErrorCategory =
   | 'offline'
@@ -50,7 +47,7 @@ export function getStoredLang(): Lang {
   }
 }
 
-/** Routes the user directly to the Viber chat with support (+959787950760). */
+/** Routes the user directly to the Viber chat with support. */
 export function openViberSupport(): void {
   const link = document.createElement('a');
   link.href = SUPPORT_VIBER_URL;

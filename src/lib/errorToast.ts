@@ -3,7 +3,6 @@ import {
   diagnoseError,
   getStoredLang,
   openViberSupport,
-  SUPPORT_PHONE_DISPLAY,
 } from '@/lib/errorDiagnostics';
 
 let installed = false;
@@ -29,14 +28,14 @@ function looksLikeSimpleFormHint(message: string): boolean {
 }
 
 /** Shows a rich diagnostic toast for any error: clear title, WHY it happened,
- * HOW to fix it, and a direct 1-tap Viber Support button (09787950760). */
+ * HOW to fix it, and a direct 1-tap Viber Support button. */
 export function showDiagnosticErrorToast(error: unknown, data?: ExternalToast) {
   const emit = rawToastError ?? toast.error;
   const lang = getStoredLang();
   const diagnosis = diagnoseError(error, lang);
   const firstStep = diagnosis.steps[0];
   const fixPrefix = lang === 'mm' ? 'ဖြေရှင်းနည်း:' : 'Fix:';
-  const viberLabel = lang === 'mm' ? `Viber (${SUPPORT_PHONE_DISPLAY})` : `Viber Support`;
+  const viberLabel = 'Viber Support';
 
   return emit(diagnosis.title, {
     duration: 9000,
@@ -54,7 +53,7 @@ export function showDiagnosticErrorToast(error: unknown, data?: ExternalToast) {
 /**
  * Enhances Sonner's `toast.error()` globally once at app startup so every
  * operational error across all pages automatically explains WHY it happened,
- * HOW to fix it, and offers a 1-tap Viber Support button (09787950760).
+ * HOW to fix it, and offers a 1-tap Viber Support button.
  */
 export function installGlobalToastErrorEnhancer(): void {
   if (installed) return;
@@ -80,14 +79,14 @@ export function installGlobalToastErrorEnhancer(): void {
     const isKnownSystemCase = diagnosis.code !== 'UNKNOWN_ERROR';
     const firstStep = diagnosis.steps[0];
     const fixPrefix = lang === 'mm' ? 'ဖြေရှင်းနည်း:' : 'Fix:';
-    const viberLabel = lang === 'mm' ? `Viber (${SUPPORT_PHONE_DISPLAY})` : 'Viber Support';
+    const viberLabel = 'Viber Support';
 
     const title = isKnownSystemCase ? diagnosis.title : message;
     const defaultDescription = isKnownSystemCase
       ? `${diagnosis.reason}${firstStep ? ` ${fixPrefix} ${firstStep}` : ''}`
       : lang === 'mm'
-        ? `ထပ်မံကြိုးစားကြည့်ပါ။ ဆက်ဖြစ်နေပါက Viber (${SUPPORT_PHONE_DISPLAY}) မှ ဆက်သွယ်ပါ။`
-        : `Please try again. If this keeps happening, contact Support on Viber (${SUPPORT_PHONE_DISPLAY}).`;
+        ? 'ထပ်မံကြိုးစားကြည့်ပါ။ ဆက်ဖြစ်နေပါက Viber Support မှ ဆက်သွယ်ပါ။'
+        : 'Please try again. If this keeps happening, contact Support on Viber.';
 
     return original(title, {
       duration: 8500,

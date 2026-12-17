@@ -3,7 +3,7 @@ import { Home } from "lucide-react";
 import PageMeta from "@/components/common/PageMeta";
 import { ViberIcon } from "@/components/ViberIcon";
 import { useTranslation } from "@/contexts/TranslationContext";
-import { SUPPORT_PHONE_DISPLAY, SUPPORT_VIBER_URL } from "@/lib/errorDiagnostics";
+import { SUPPORT_VIBER_URL } from "@/lib/errorDiagnostics";
 
 export default function NotFound() {
   const { t, lang } = useTranslation();
@@ -48,9 +48,7 @@ export default function NotFound() {
             >
               <ViberIcon className="h-4 w-4" />
               <span>
-                {isMm
-                  ? `Viber ဖြင့် ဆက်သွယ်မည် · ${SUPPORT_PHONE_DISPLAY}`
-                  : `Contact Support on Viber · ${SUPPORT_PHONE_DISPLAY}`}
+                {isMm ? "Viber ဖြင့် ဆက်သွယ်မည်" : "Contact Support on Viber"}
               </span>
             </a>
           </div>

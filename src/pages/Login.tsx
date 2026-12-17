@@ -10,7 +10,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import SystemBanner from '@/components/SystemBanner';
 import ErrorCallout from '@/components/ErrorCallout';
 import { ViberIcon } from '@/components/ViberIcon';
-import { SUPPORT_PHONE_DISPLAY, SUPPORT_VIBER_URL } from '@/lib/errorDiagnostics';
+import { SUPPORT_VIBER_URL } from '@/lib/errorDiagnostics';
 import { Eye, EyeOff } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -125,8 +125,8 @@ export default function Login() {
               <ViberIcon className="w-3.5 h-3.5" />
               <span>
                 {lang === 'mm'
-                  ? `အကူအညီလိုပါက Viber · ${SUPPORT_PHONE_DISPLAY}`
-                  : `Need help? Support on Viber · ${SUPPORT_PHONE_DISPLAY}`}
+                  ? 'အကူအညီလိုပါက Viber မှ ဆက်သွယ်ပါ'
+                  : 'Need help? Contact Support on Viber'}
               </span>
             </a>
           </div>
