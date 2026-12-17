@@ -36,18 +36,32 @@ export function NotificationsProvider({ children }: { children: React.ReactNode 
   useEffect(() => {
     if (!user?.id) { setDbNotifications([]); return; }
     let active = true;
+    let realtimeConnected = false;
+    let knownIds: Set<string> | null = null;
 
-    const load = async () => {
+    const load = async (announceNew = false) => {
       const { data } = await supabase.from('notifications').select('*').order('created_at', { ascending: false }).limit(50);
-      if (!active) return;
-      const mapped: Notification[] = (data || []).map((n: any) => ({
+      if (!active || !data) return;
+      const mapped: Notification[] = data.map((n: any) => ({
         id: n.id, title: n.title, message: n.body || '', type: n.type, leadId: n.related_lead_id || undefined,
         enquiryId: n.related_enquiry_id || undefined,
         timestamp: n.created_at, isRead: n.is_read, source: 'db',
       }));
+
+      // When Realtime WebSocket is blocked (no VPN on Netlify proxy),
+      // surface newly polled unread notifications with the same toast + sound.
+      if (announceNew && knownIds) {
+        const freshUnread = mapped.filter((n) => !n.isRead && !knownIds!.has(n.id));
+        if (freshUnread.length > 0) {
+          const newest = freshUnread[0];
+          toast.info(newest.title, { description: newest.message || undefined });
+          playNotificationAlert();
+        }
+      }
+      knownIds = new Set(mapped.map((n) => n.id));
       setDbNotifications(mapped);
     };
-    load();
+    load(false);
 
     const channel = supabase
       .channel(`notifications-${user.id}`)
@@ -55,12 +69,32 @@ export function NotificationsProvider({ children }: { children: React.ReactNode 
         const n = payload.new as any;
         toast.info(n.title, { description: n.body || undefined });
         playNotificationAlert();
-        load();
+        load(false);
       })
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'notifications', filter: `recipient_id=eq.${user.id}` }, () => load())
-      .subscribe();
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'notifications', filter: `recipient_id=eq.${user.id}` }, () => load(false))
+      .subscribe((status) => {
+        realtimeConnected = status === 'SUBSCRIBED';
+      });
 
-    return () => { active = false; supabase.removeChannel(channel); };
+    // Graceful fallback when wss://*.supabase.co is blocked without VPN:
+    // poll gently while the tab is visible and Realtime isn't subscribed.
+    const pollIfDegraded = () => {
+      if (document.visibilityState === 'visible' && !realtimeConnected) {
+        void load(true);
+      }
+    };
+    const pollTimer = window.setInterval(pollIfDegraded, 60_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void load(!realtimeConnected);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+
+    return () => {
+      active = false;
+      window.clearInterval(pollTimer);
+      document.removeEventListener('visibilitychange', onVisible);
+      supabase.removeChannel(channel);
+    };
   }, [user?.id]);
 
   const notifications = useMemo(() => {

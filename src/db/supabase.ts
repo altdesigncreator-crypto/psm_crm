@@ -35,117 +35,73 @@ const rememberAwareStorage = {
 // every screen gated on this client (splash screen, route guard, etc.)
 // forever. Aborting after a timeout turns "hung forever" into "failed
 // fast," which every caller already has to handle anyway.
-const FETCH_TIMEOUT_MS = 15_000;
+const FETCH_TIMEOUT_MS = 12_000;
+const FALLBACK_TIMEOUT_MS = 8_000;
 
-// Some networks block the *.supabase.co hostname itself (DNS/SNI-level
-// filtering), not just connections generally — every request to it fails
-// or hangs, on every device, on every network, and no retry to that same
-// hostname ever helps. netlify.toml proxies /supabase-proxy/* to this same
-// project server-side, so requests through our own origin reach Supabase
-// even when the direct hostname is blocked client-side. This only ever
-// carries REST/Auth HTTP traffic — Realtime's WebSocket connection isn't
-// routed through fetch() at all, so it still dials the direct host and,
-// for users on a blocking network, simply won't connect (live updates
-// silently stop arriving; a normal page load/refetch is unaffected).
+// In production, ALL Supabase HTTP traffic (Auth, PostgREST, Storage, Edge
+// Functions) routes through our own same-origin reverse proxy at
+// `/supabase-proxy/*` (configured in netlify.toml + public/_redirects).
 //
-// That redirect is defined in netlify.toml, which only Netlify's own edge
-// evaluates — `vite dev` has no idea it exists, so /supabase-proxy/* is a
-// genuine 404 in local dev. Gated on PROD so a dev-mode network blip can
-// never "commit" the session to a proxy path that doesn't exist there
-// (which previously broke every request after the first failure — even
-// login — with a raw "Unexpected end of JSON input" from parsing that
-// 404's empty body as if it were a real API response).
+// Why same-origin proxy is PRIMARY (not a fallback after probing *.supabase.co):
+// 1. Networks/ISPs that block *.supabase.co via DNS poisoning, SNI DPI drop,
+//    or HTTP block pages will either hang a direct request for the full timeout
+//    or fool a `mode: 'no-cors'` probe with an opaque block-page response.
+// 2. Same-origin requests reuse the already-open HTTP/2 / HTTP/3 connection to
+//    Netlify Edge and require ZERO CORS preflight (`OPTIONS`) round-trips.
+// 3. The user's device never needs to resolve or connect to *.supabase.co for
+//    any REST, Auth, Storage, or Edge Function call — zero VPN required.
+//
+// We still pass the canonical `supabaseUrl` to `createClient()` so:
+//  - Auth storage keys (`sb-<ref>-auth-token`) stay 100% compatible with
+//    existing signed-in sessions (nobody gets unexpectedly logged out).
+//  - `storage.getPublicUrl()` continues returning canonical URLs to store in DB.
+//
+// Local dev (`vite dev`) also mounts `/supabase-proxy` in vite.config.ts, and
+// can opt into proxy-first mode with `VITE_SUPABASE_USE_PROXY=true`.
 const PROXY_BASE = `${window.location.origin}/supabase-proxy`;
-const PROXY_FALLBACK_ENABLED = import.meta.env.PROD;
+const USE_PROXY_PRIMARY =
+  import.meta.env.PROD || import.meta.env.VITE_SUPABASE_USE_PROXY === 'true';
 
-// Which way this device reaches Supabase: 'direct' (*.supabase.co) or
-// 'proxy' (our own origin, see netlify.toml). Kept in localStorage so it
-// survives closing the app: it used to live in sessionStorage, so every
-// launch on a blocking network (no VPN) waited out FETCH_TIMEOUT_MS on a
-// doomed direct request before falling back — a ~15 s blank start.
-type Route = 'direct' | 'proxy';
-const ROUTE_KEY = 'psm_supabase_route';
-const LEGACY_ROUTE_KEY = 'psm_use_supabase_proxy';
+// Optional dedicated Realtime endpoint (e.g. a custom domain / Lightsail or
+// Cloudflare WebSocket reverse proxy) for networks where wss://*.supabase.co
+// is blocked. When unset, Realtime uses Supabase's default WebSocket URL with
+// capped exponential backoff so blocked networks don't hammer reconnect loops.
+const CUSTOM_REALTIME_URL = import.meta.env.VITE_SUPABASE_REALTIME_URL as string | undefined;
 
-function readStoredRoute(): Route | null {
-  try {
-    const v = localStorage.getItem(ROUTE_KEY);
-    return v === 'direct' || v === 'proxy' ? v : null;
-  } catch {
-    return null;
-  }
+// Clean up legacy route-probing keys from earlier versions so stale 'direct'
+// entries in localStorage can never override proxy-first routing.
+try {
+  localStorage.removeItem('psm_supabase_route');
+  sessionStorage.removeItem('psm_use_supabase_proxy');
+} catch {
+  /* ignore storage errors in restricted contexts */
 }
-
-let route: Route | null = PROXY_FALLBACK_ENABLED ? readStoredRoute() : 'direct';
-
-function setRoute(next: Route) {
-  route = next;
-  try { localStorage.setItem(ROUTE_KEY, next); } catch { /* private mode: in-memory only */ }
-}
-
-try { sessionStorage.removeItem(LEGACY_ROUTE_KEY); } catch { /* ignore */ }
 
 function toProxyUrl(url: string): string {
   return PROXY_BASE + url.slice(supabaseUrl.length);
 }
 
-// Re-checked on every launch, because the right answer changes when someone
-// turns a VPN on or off. Both routes are tried with a tiny request (direct
-// gets a short head start, as it's the faster one when it works); whichever
-// answers first wins. Any HTTP response counts — even an error status means
-// the route is reachable. Only this probe is ever raced: real requests are
-// sent once, so nothing is ever written twice.
-const PROBE_HEAD_START_MS = 400;
-const PROBE_TIMEOUT_MS = 6_000;
-
-function probeRoutes(): Promise<Route> {
-  return new Promise((resolve) => {
-    const controller = new AbortController();
-    let settled = false;
-    let failures = 0;
-    let proxyStarted = false;
-    const finish = (r: Route) => {
-      if (settled) return;
-      settled = true;
-      controller.abort();
-      clearTimeout(headStart);
-      clearTimeout(giveUp);
-      resolve(r);
-    };
-    const failed = () => { if (++failures === 2) finish(route ?? 'direct'); };
-    const tryProxy = () => {
-      if (proxyStarted || settled) return;
-      proxyStarted = true;
-      fetch(`${PROXY_BASE}/auth/v1/health`, { cache: 'no-store', signal: controller.signal }).then(() => finish('proxy'), failed);
-    };
-    // no-cors: a plain GET with no custom headers, so no CORS preflight round trip.
-    fetch(`${supabaseUrl}/auth/v1/health`, { mode: 'no-cors', cache: 'no-store', signal: controller.signal })
-      .then(() => finish('direct'), () => { failed(); tryProxy(); });
-    const headStart = setTimeout(tryProxy, PROBE_HEAD_START_MS);
-    const giveUp = setTimeout(() => finish(route ?? 'direct'), PROBE_TIMEOUT_MS);
-  });
+/** Resolves a Supabase API path (e.g. '/functions/v1/trigger-db-backup') to the
+ * active HTTP origin (same-origin proxy in production, canonical URL in dev). */
+export function getSupabaseHttpUrl(path: string): string {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  return USE_PROXY_PRIMARY ? `${PROXY_BASE}${normalizedPath}` : `${supabaseUrl}${normalizedPath}`;
 }
 
-/** Resolves once this launch's route check is done. A device that has been
- * here before doesn't wait for it: it starts on the remembered route. */
-const routeReady: Promise<Route> = PROXY_FALLBACK_ENABLED
-  ? probeRoutes().then((r) => { setRoute(r); return r; })
-  : Promise.resolve('direct');
-
-/** Same *.supabase.co blocking problem as above, but for plain <img> tags
- * (avatars, lead/check-in photos) — those are fetched by the browser's own
- * network stack, never through fetchWithTimeout below, so they need their
- * own proxy rewrite. Used by src/components/StorageImage.tsx. */
+/** Rewrites a canonical Supabase Storage URL to the same-origin proxy path so
+ * plain <img> tags (avatars, lead/check-in photos) load without touching
+ * *.supabase.co on networks where that hostname is blocked. */
 export function toProxyImageUrl(url: string): string {
-  return PROXY_FALLBACK_ENABLED && url.startsWith(supabaseUrl) ? toProxyUrl(url) : url;
+  return USE_PROXY_PRIMARY && url.startsWith(supabaseUrl) ? toProxyUrl(url) : url;
 }
 
 export function shouldUseImageProxy(): boolean {
-  return PROXY_FALLBACK_ENABLED && route === 'proxy';
+  return USE_PROXY_PRIMARY;
 }
 
+/** Kept as a no-op export for backwards compatibility with callers. */
 export function markImageProxyNeeded(): void {
-  if (PROXY_FALLBACK_ENABLED) setRoute('proxy');
+  // Proxy is already the primary transport in production.
 }
 
 /** The signed-in user's id from the stored session, read synchronously —
@@ -163,33 +119,114 @@ export function peekSessionUserId(): string | null {
   }
 }
 
-async function rawFetch(input: RequestInfo | URL, init: RequestInit | undefined): Promise<Response> {
+/** Combines an optional caller AbortSignal with a hard timeout AbortSignal so
+ * caller cancellation AND timeout enforcement both work simultaneously
+ * (even on older iOS Safari builds without AbortSignal.any). */
+function createTimeoutSignal(timeoutMs: number, externalSignal?: AbortSignal | null) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException(`Request timed out after ${timeoutMs}ms`, 'TimeoutError'));
+  }, timeoutMs);
+
+  const onExternalAbort = () => controller.abort(externalSignal?.reason);
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timer);
+      controller.abort(externalSignal.reason);
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+    },
+  };
+}
+
+/** True when a response clearly came from the reverse proxy failing to reach
+ * upstream (e.g. Netlify 502/503/504 or 404 without Supabase gateway headers),
+ * NOT an application-level response from Supabase itself. */
+function isProxyGatewayFailure(response: Response): boolean {
+  const isSupabaseResponse =
+    response.headers.has('sb-gateway-version') ||
+    response.headers.has('sb-project-ref') ||
+    response.headers.has('sb-request-id');
+  if (isSupabaseResponse) return false;
+  return response.status === 404 || response.status === 502 || response.status === 503 || response.status === 504;
+}
+
+function buildRequestTarget(
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
+  targetUrl: string,
+  signal: AbortSignal,
+): [RequestInfo | URL, RequestInit] {
+  if (input instanceof Request) {
+    // Re-wrap Request to preserve method/headers/credentials while rewriting URL.
+    const cloned = new Request(targetUrl, input);
+    return [cloned, { ...init, signal }];
+  }
+  return [targetUrl, { ...init, signal }];
+}
+
+async function fetchOnce(
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
+  targetUrl: string,
+  timeoutMs: number,
+): Promise<Response> {
+  const { signal, cleanup } = createTimeoutSignal(timeoutMs, init?.signal);
   try {
-    return await fetch(input, { ...init, signal: init?.signal ?? controller.signal });
+    const [req, reqInit] = buildRequestTarget(input, init, targetUrl, signal);
+    return await fetch(req, reqInit);
   } finally {
-    clearTimeout(timeout);
+    cleanup();
   }
 }
 
 async function fetchWithTimeout(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  if (!PROXY_FALLBACK_ENABLED) return rawFetch(input, init);
+  const originalUrl =
+    typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
 
-  const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-  if (!url.startsWith(supabaseUrl)) return rawFetch(input, init);
+  if (!USE_PROXY_PRIMARY || !originalUrl.startsWith(supabaseUrl)) {
+    return fetchOnce(input, init, originalUrl, FETCH_TIMEOUT_MS);
+  }
 
-  const first = route ?? await routeReady;
+  const proxyUrl = toProxyUrl(originalUrl);
+  const canSafelyFallback =
+    !(input instanceof Request && input.bodyUsed) && !(init?.body instanceof ReadableStream);
+  // Clone Request upfront before the first fetch can consume its body stream.
+  const fallbackInput: RequestInfo | URL =
+    canSafelyFallback && input instanceof Request ? input.clone() : input;
+
   try {
-    return await rawFetch(first === 'proxy' ? toProxyUrl(url) : input, init);
-  } catch (err) {
-    // The caller cancelled: not a network problem, don't switch routes.
-    if (init?.signal?.aborted) throw err;
-    // The network changed under us (VPN switched on/off): try the other way once.
-    const other: Route = first === 'proxy' ? 'direct' : 'proxy';
-    const response = await rawFetch(other === 'proxy' ? toProxyUrl(url) : url, init);
-    setRoute(other);
+    const response = await fetchOnce(input, init, proxyUrl, FETCH_TIMEOUT_MS);
+    // Only fail over to direct if the proxy itself returned a non-Supabase
+    // gateway error (e.g. misconfigured redirect or edge outage).
+    if (isProxyGatewayFailure(response) && canSafelyFallback) {
+      try {
+        return await fetchOnce(fallbackInput, init, originalUrl, FALLBACK_TIMEOUT_MS);
+      } catch {
+        return response;
+      }
+    }
     return response;
+  } catch (err) {
+    // Caller intentionally aborted — never retry.
+    if (init?.signal?.aborted) throw err;
+    if (!canSafelyFallback) throw err;
+    // Proxy transport failed (e.g. transient edge failure): try direct once
+    // with a tight timeout so users on non-blocking networks stay resilient.
+    try {
+      return await fetchOnce(fallbackInput, init, originalUrl, FALLBACK_TIMEOUT_MS);
+    } catch {
+      // Re-throw the original proxy error (more relevant when direct is blocked).
+      throw err;
+    }
   }
 }
 
@@ -198,6 +235,12 @@ export const supabase = createClient(supabaseUrl, supabaseKey, {
     storage: rememberAwareStorage,
     persistSession: true,
     autoRefreshToken: true,
+  },
+  realtime: {
+    ...(CUSTOM_REALTIME_URL ? { endpoint: CUSTOM_REALTIME_URL } : {}),
+    // Capped exponential backoff prevents battery/console storms on networks
+    // where wss://*.supabase.co is blocked while HTTP goes through our proxy.
+    reconnectAfterMs: (tries: number) => Math.min(60_000, 1_500 * Math.pow(2, Math.min(tries, 6))),
   },
   global: {
     fetch: fetchWithTimeout,

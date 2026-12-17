@@ -1,4 +1,4 @@
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import svgr from "vite-plugin-svgr";
 import path from "path";
@@ -59,12 +59,28 @@ function stampServiceWorkerVersion(): Plugin {
   };
 }
 
-export default defineConfig(({ command }) => ({
+export default defineConfig(({ command, mode }) => {
+  const env = loadEnv(mode, process.cwd(), "");
+  const supabaseTarget = env.VITE_SUPABASE_URL || "https://oabubrdgmhohlaamsrel.supabase.co";
+
+  return {
   define: {
     __APP_VERSION__: JSON.stringify(APP_VERSION),
     // Dev has no stamped service worker, so there's no build to match against.
     __APP_BUILD_ID__: JSON.stringify(command === "build" ? BUILD_ID : "dev"),
     __APP_BUILD_TIME__: JSON.stringify(BUILD_TIME.toISOString()),
+  },
+  server: {
+    // Mirror Netlify's /supabase-proxy/* reverse proxy in local dev so
+    // proxy-based endpoints (e.g. backup download, VITE_SUPABASE_USE_PROXY=true)
+    // behave identically to production.
+    proxy: {
+      "/supabase-proxy": {
+        target: supabaseTarget,
+        changeOrigin: true,
+        rewrite: (p) => p.replace(/^\/supabase-proxy/, ""),
+      },
+    },
   },
   plugins: [
     react(),
@@ -106,4 +122,5 @@ export default defineConfig(({ command }) => ({
       },
     },
   },
-}));
+  };
+});

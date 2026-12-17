@@ -1,29 +1,33 @@
 import { useEffect, useState } from 'react';
-import { toProxyImageUrl, shouldUseImageProxy, markImageProxyNeeded } from '@/db/supabase';
+import { toProxyImageUrl, shouldUseImageProxy } from '@/db/supabase';
 
 type StorageImageProps = React.ImgHTMLAttributes<HTMLImageElement> & { src: string };
 
 /** Drop-in replacement for <img> when `src` may be a Supabase Storage URL
- * (avatars, lead/check-in photos). On networks that block the *.supabase.co
- * hostname itself, the direct URL never loads — this retries once through
- * the same /supabase-proxy path src/db/supabase.ts already uses for
- * API/auth calls, since a plain <img> tag doesn't go through that fetch
- * wrapper on its own. */
+ * (avatars, lead/check-in photos). In production, loads immediately through
+ * our same-origin `/supabase-proxy` path so networks blocking `*.supabase.co`
+ * never stall waiting on a doomed direct connection. Falls back once to the
+ * original URL if the proxy path fails (e.g. local preview or edge hiccup). */
 export default function StorageImage({ src, onError, ...props }: StorageImageProps) {
-  const [resolvedSrc, setResolvedSrc] = useState(() => (shouldUseImageProxy() ? toProxyImageUrl(src) : src));
+  const preferred = shouldUseImageProxy() ? toProxyImageUrl(src) : src;
+  const [resolvedSrc, setResolvedSrc] = useState(preferred);
+  const [triedFallback, setTriedFallback] = useState(false);
 
   useEffect(() => {
     setResolvedSrc(shouldUseImageProxy() ? toProxyImageUrl(src) : src);
+    setTriedFallback(false);
   }, [src]);
 
   const handleError: React.ReactEventHandler<HTMLImageElement> = (e) => {
-    const proxied = toProxyImageUrl(src);
-    if (resolvedSrc !== proxied) {
-      markImageProxyNeeded();
-      setResolvedSrc(proxied);
-    } else {
-      onError?.(e);
+    if (!triedFallback) {
+      const alternate = resolvedSrc === src ? toProxyImageUrl(src) : src;
+      if (alternate !== resolvedSrc) {
+        setTriedFallback(true);
+        setResolvedSrc(alternate);
+        return;
+      }
     }
+    onError?.(e);
   };
 
   return <img src={resolvedSrc} onError={handleError} {...props} />;

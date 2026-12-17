@@ -60,9 +60,12 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
   if (!url.protocol.startsWith('http')) return;
 
-  // Let Supabase API calls go straight to the network — there's no
-  // meaningful offline cache for live data.
+  // Let Supabase API calls (both direct and via our same-origin proxy) go
+  // straight to the network — never cache live auth/REST/storage API traffic
+  // in the Service Worker (prevents stale data, auth leakage, and poisoning
+  // DYNAMIC_CACHE/STATIC_CACHE with 401/5xx responses).
   if (url.hostname.includes('supabase.co')) return;
+  if (url.origin === self.location.origin && url.pathname.startsWith('/supabase-proxy/')) return;
 
   // App shell (HTML) is network-first: serving it cache-first left users
   // running an old build until the cache version bumped — new features
@@ -110,13 +113,17 @@ self.addEventListener('fetch', (event) => {
       caches.match(request).then((cached) => {
         if (cached) {
           fetch(request).then((response) => {
-            caches.open(STATIC_CACHE).then((cache) => cache.put(request, response.clone()));
+            if (response.ok) {
+              caches.open(STATIC_CACHE).then((cache) => cache.put(request, response.clone()));
+            }
           }).catch(() => {});
           return cached;
         }
         return fetch(request).then((response) => {
-          const clone = response.clone();
-          caches.open(STATIC_CACHE).then((cache) => cache.put(request, clone));
+          if (response.ok) {
+            const clone = response.clone();
+            caches.open(STATIC_CACHE).then((cache) => cache.put(request, clone));
+          }
           return response;
         });
       })
@@ -127,8 +134,10 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(request)
       .then((response) => {
-        const clone = response.clone();
-        caches.open(DYNAMIC_CACHE).then((cache) => cache.put(request, clone));
+        if (response.ok) {
+          const clone = response.clone();
+          caches.open(DYNAMIC_CACHE).then((cache) => cache.put(request, clone));
+        }
         return response;
       })
       .catch(() => caches.match(request))

@@ -7,14 +7,12 @@
   to = "/manifest.json"
   status = 200
 
-# Same-origin passthrough to Supabase. Some networks block *.supabase.co
-# outright (DNS/SNI-level filtering) rather than just being slow — no client
-# retry to that hostname can ever work around that. Routing through our own
-# domain instead means Netlify's edge makes the real request server-side,
-# which isn't subject to that client-side block. Must stay above the SPA
-# catch-all below, since redirects match top-down and /* would otherwise
-# swallow this first. See src/db/supabase.ts for the client-side fallback
-# that switches to this path when the direct connection fails.
+# Same-origin reverse proxy to Supabase (primary production transport).
+# Networks that block *.supabase.co (DNS poisoning, SNI DPI drop, or ISP
+# block pages) never see that hostname from the user's device: Netlify's edge
+# forwards the request server-side over the user's existing HTTP/2/3 session
+# with zero CORS preflight round trips. Must stay above the SPA catch-all
+# below, since redirects match top-down. See src/db/supabase.ts.
 [[redirects]]
   from = "/supabase-proxy/*"
   to = "https://oabubrdgmhohlaamsrel.supabase.co/:splat"
@@ -25,6 +23,30 @@
   from = "/*"
   to = "/index.html"
   status = 200
+
+# Never cache dynamic auth, database, or edge-function responses at the edge
+# or in the browser.
+[[headers]]
+  for = "/supabase-proxy/auth/*"
+  [headers.values]
+    Cache-Control = "no-store, no-cache, must-revalidate, private"
+
+[[headers]]
+  for = "/supabase-proxy/rest/*"
+  [headers.values]
+    Cache-Control = "no-store, no-cache, must-revalidate, private"
+
+[[headers]]
+  for = "/supabase-proxy/functions/*"
+  [headers.values]
+    Cache-Control = "no-store, no-cache, must-revalidate, private"
+
+# Always revalidate the service worker script so network/proxy fixes roll out
+# immediately to returning users.
+[[headers]]
+  for = "/sw.js"
+  [headers.values]
+    Cache-Control = "no-cache, no-store, must-revalidate"
 
 [[headers]]
   for = "/*.js"

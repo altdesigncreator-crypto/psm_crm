@@ -1,0 +1,14 @@
+# Mirrors netlify.toml headers for drag-and-drop deploys, which do not read
+# netlify.toml. Vite copies files in public/ directly into dist/.
+
+/supabase-proxy/auth/*
+  Cache-Control: no-store, no-cache, must-revalidate, private
+
+/supabase-proxy/rest/*
+  Cache-Control: no-store, no-cache, must-revalidate, private
+
+/supabase-proxy/functions/*
+  Cache-Control: no-store, no-cache, must-revalidate, private
+
+/sw.js
+  Cache-Control: no-cache, no-store, must-revalidate

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { supabase } from '@/db/supabase';
+import { getSupabaseHttpUrl, supabase } from '@/db/supabase';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePageHeader } from '@/contexts/PageHeaderContext';
 import { getRole, getRoleLabel, getDepartmentLabel, hasPermission } from '@/lib/permissions';
@@ -253,11 +253,9 @@ export default function Settings() {
     toast.info(t('settings.generatingBackupToast'));
     try {
       const { data: sessionData } = await supabase.auth.getSession();
-      // Same-origin proxy (see netlify.toml + src/db/supabase.ts) — some
-      // networks block the supabase.co hostname outright, and this call
-      // doesn't go through the Supabase client's fetch, so it needs the
-      // same fallback applied explicitly.
-      const res = await fetch(`${window.location.origin}/supabase-proxy/functions/v1/trigger-db-backup`, {
+      // Uses our unified Supabase HTTP origin (same-origin /supabase-proxy in
+      // production, canonical URL in dev — see src/db/supabase.ts).
+      const res = await fetch(getSupabaseHttpUrl('/functions/v1/trigger-db-backup'), {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${sessionData.session?.access_token}`,

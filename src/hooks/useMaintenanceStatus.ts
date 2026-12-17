@@ -8,6 +8,10 @@ const CACHE_KEY = 'maintenance_settings';
 // launch and kept live over realtime, so a long TTL only removes a
 // network wait from the splash screen.
 const CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+// Hard cap on how long a first-time cold launch (empty cache) waits on the
+// maintenance query before letting the login/app UI render. The query still
+// finishes in the background and will engage the gate if maintenance is on.
+const SPLASH_GUARD_MS = 4_000;
 
 /** Whether the site-wide maintenance gate is currently on — checked before
  * anything else renders (see App.tsx), and kept live via Realtime so an
@@ -25,6 +29,13 @@ export function useMaintenanceStatus() {
 
   useEffect(() => {
     let active = true;
+    const guardTimer =
+      cached === undefined
+        ? window.setTimeout(() => {
+            if (active) setLoading(false);
+          }, SPLASH_GUARD_MS)
+        : undefined;
+
     const load = async () => {
       try {
         const { data, error } = await supabase.from('maintenance_settings').select('*').eq('id', 1).maybeSingle();
@@ -38,6 +49,7 @@ export function useMaintenanceStatus() {
         if (!active) return;
         setSettings(null);
       } finally {
+        window.clearTimeout(guardTimer);
         if (active) setLoading(false);
       }
     };
@@ -48,7 +60,11 @@ export function useMaintenanceStatus() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'maintenance_settings' }, load)
       .subscribe();
 
-    return () => { active = false; supabase.removeChannel(channel); };
+    return () => {
+      active = false;
+      window.clearTimeout(guardTimer);
+      supabase.removeChannel(channel);
+    };
   }, []);
 
   return { isEnabled: !!settings?.is_enabled, settings, loading };

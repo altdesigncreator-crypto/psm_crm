@@ -53,14 +53,21 @@ class ProfileLoadError extends Error {
   }
 }
 
-/** True for the browser's own connectivity failures (request never got an
- * HTTP response at all) rather than a real rejection from the server —
- * covers Chrome's "Failed to fetch", Safari's "Load failed", and Firefox's
- * "NetworkError when attempting to fetch resource." */
+/** True for transport/connectivity failures (request never received an HTTP
+ * response or hit our fetch timeout) rather than an auth rejection from the
+ * server — covers Chrome's "Failed to fetch", Safari's "Load failed",
+ * Firefox's "NetworkError", and AbortController timeout errors. */
 function isNetworkError(message?: string): boolean {
   if (!message) return false;
   const m = message.toLowerCase();
-  return m.includes('failed to fetch') || m.includes('load failed') || m.includes('network');
+  return (
+    m.includes('failed to fetch') ||
+    m.includes('load failed') ||
+    m.includes('network') ||
+    m.includes('timed out') ||
+    m.includes('timeout') ||
+    m.includes('aborted')
+  );
 }
 
 async function loadProfile(userId: string): Promise<StaffUser> {
