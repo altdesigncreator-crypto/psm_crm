@@ -1,7 +1,9 @@
 import * as Sentry from "@sentry/react";
 import { createRoot } from "react-dom/client";
 import App from "./App.tsx";
+import ErrorFallbackView from "./components/ErrorFallbackView";
 import { AppWrapper } from "./components/common/PageMeta.tsx";
+import { installGlobalToastErrorEnhancer } from "./lib/errorToast";
 import { initPwaInstall } from "./lib/pwaInstall";
 import { registerServiceWorker } from "./lib/serviceWorker";
 import "./index.css";
@@ -14,11 +16,21 @@ Sentry.init({
   environment: import.meta.env.MODE,
 });
 
+installGlobalToastErrorEnhancer();
 registerServiceWorker();
 initPwaInstall();
 
 createRoot(document.getElementById("root")!).render(
-  <Sentry.ErrorBoundary fallback={<p>အမှားတစ်ခု ဖြစ်သွားပါသည်။ ကျေးဇူးပြု၍ page ကို refresh လုပ်ပါ။</p>}>
+  <Sentry.ErrorBoundary
+    fallback={({ error, resetError, eventId }) => (
+      <ErrorFallbackView
+        error={error}
+        onRetry={resetError}
+        eventId={eventId}
+        variant="fullscreen"
+      />
+    )}
+  >
     <AppWrapper>
       <App />
     </AppWrapper>

@@ -1,5 +1,8 @@
 import React, { Suspense, useCallback, useState } from 'react';
+import * as Sentry from '@sentry/react';
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import ErrorFallbackView from '@/components/ErrorFallbackView';
+import GlobalErrorMonitor from '@/components/GlobalErrorMonitor';
 import IntersectObserver from '@/components/common/IntersectObserver';
 import SplashScreen from '@/components/common/SplashScreen';
 import PWAInstallPrompt from '@/components/PWAInstallPrompt';
@@ -70,9 +73,21 @@ const AppContent: React.FC = () => {
               key={index}
               path={route.path}
               element={
-                <Suspense fallback={<FullScreenLoader />}>
-                  {route.element}
-                </Suspense>
+                <Sentry.ErrorBoundary
+                  key={location.pathname}
+                  fallback={({ error, resetError, eventId }) => (
+                    <ErrorFallbackView
+                      error={error}
+                      onRetry={resetError}
+                      eventId={eventId}
+                      variant="fullscreen"
+                    />
+                  )}
+                >
+                  <Suspense fallback={<FullScreenLoader />}>
+                    {route.element}
+                  </Suspense>
+                </Sentry.ErrorBoundary>
               }
             />
           ))}
@@ -87,23 +102,36 @@ const AppContent: React.FC = () => {
           element={
             <PageHeaderProvider>
               <AppLayout>
-                <Suspense fallback={<PageLoader />}>
-                  <Routes>
-                    {routes
-                      .filter((r) => !r.public)
-                      .map((route, index) => (
-                        <Route key={index} path={route.path} element={route.element} />
-                      ))}
-                    <Route path="*" element={<Navigate to="/dashboard" replace />} />
-                    <Route path="/" element={<Navigate to="/dashboard" replace />} />
-                  </Routes>
-                </Suspense>
+                <Sentry.ErrorBoundary
+                  key={location.pathname}
+                  fallback={({ error, resetError, eventId }) => (
+                    <ErrorFallbackView
+                      error={error}
+                      onRetry={resetError}
+                      eventId={eventId}
+                      variant="inline"
+                    />
+                  )}
+                >
+                  <Suspense fallback={<PageLoader />}>
+                    <Routes>
+                      {routes
+                        .filter((r) => !r.public)
+                        .map((route, index) => (
+                          <Route key={index} path={route.path} element={route.element} />
+                        ))}
+                      <Route path="*" element={<Navigate to="/dashboard" replace />} />
+                      <Route path="/" element={<Navigate to="/dashboard" replace />} />
+                    </Routes>
+                  </Suspense>
+                </Sentry.ErrorBoundary>
               </AppLayout>
             </PageHeaderProvider>
           }
         />
       </Routes>
       <Toaster />
+      <GlobalErrorMonitor />
     </RouteGuard>
   );
 };

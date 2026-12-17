@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { AlertCircle, CheckCircle2, Loader2, RefreshCw, Sparkles, Smartphone } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import ErrorCallout from '@/components/ErrorCallout';
 import { useTranslation } from '@/contexts/TranslationContext';
 import { APP_BUILD, useAppUpdate, type UpdateStatus } from '@/lib/appUpdate';
 import { applyUpdate, checkForUpdate } from '@/lib/serviceWorker';
@@ -25,7 +26,7 @@ const STATUS_TONE: Partial<Record<UpdateStatus, string>> = {
 /** Settings → About: current build, update status, and the manual
  * check / update / reload action. */
 export default function AppUpdateCard() {
-  const { t } = useTranslation();
+  const { t, lang } = useTranslation();
   const { status, lastCheckedAt } = useAppUpdate();
   const now = useNow(30_000);
 
@@ -75,17 +76,25 @@ export default function AppUpdateCard() {
           </div>
         </div>
 
-        <div
-          role="status"
-          aria-live="polite"
-          className={`flex items-start gap-3 rounded-xl border p-3 transition-colors ${STATUS_TONE[status] ?? 'bg-muted/40 border-transparent'}`}
-        >
-          <statusRow.Icon className={`mt-0.5 h-4 w-4 shrink-0 ${statusRow.iconCls}`} />
-          <div className="min-w-0">
-            <p className="text-sm font-medium leading-snug text-foreground">{statusRow.title}</p>
-            {statusRow.body && <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{statusRow.body}</p>}
+        {status === 'error' ? (
+          <ErrorCallout
+            error={new Error('Failed to fetch')}
+            lang={lang}
+            onRetry={() => checkForUpdate()}
+          />
+        ) : (
+          <div
+            role="status"
+            aria-live="polite"
+            className={`flex items-start gap-3 rounded-xl border p-3 transition-colors ${STATUS_TONE[status] ?? 'bg-muted/40 border-transparent'}`}
+          >
+            <statusRow.Icon className={`mt-0.5 h-4 w-4 shrink-0 ${statusRow.iconCls}`} />
+            <div className="min-w-0">
+              <p className="text-sm font-medium leading-snug text-foreground">{statusRow.title}</p>
+              {statusRow.body && <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{statusRow.body}</p>}
+            </div>
           </div>
-        </div>
+        )}
 
         {status === 'available' || status === 'applying' ? (
           <Button className="h-11 w-full gap-2" onClick={applyUpdate} disabled={status === 'applying'}>

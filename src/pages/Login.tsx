@@ -8,23 +8,26 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import SystemBanner from '@/components/SystemBanner';
+import ErrorCallout from '@/components/ErrorCallout';
+import { ViberIcon } from '@/components/ViberIcon';
+import { SUPPORT_PHONE_DISPLAY, SUPPORT_VIBER_URL } from '@/lib/errorDiagnostics';
 import { Eye, EyeOff } from 'lucide-react';
 import { toast } from 'sonner';
 
 export default function Login() {
   const navigate = useNavigate();
   const { login } = useAuth();
-  const { t } = useTranslation();
+  const { t, lang } = useTranslation();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [remember, setRemember] = useState(true);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
+    setError(null);
     setLoading(true);
 
     try {
@@ -35,8 +38,8 @@ export default function Login() {
       // system back button lands back on it, where the route guard just
       // bounces you straight back to /dashboard (looks completely stuck).
       navigate('/dashboard', { replace: true });
-    } catch (err: any) {
-      setError(err?.message || t('login.genericError'));
+    } catch (err: unknown) {
+      setError(err || new Error(t('login.genericError')));
     } finally {
       setLoading(false);
     }
@@ -98,10 +101,8 @@ export default function Login() {
               <span className="text-sm text-muted-foreground">{t('login.rememberMe')}</span>
             </label>
 
-            {error && (
-              <div className="text-sm text-destructive bg-destructive/10 rounded-md px-3 py-2">
-                {error}
-              </div>
+            {error != null && (
+              <ErrorCallout error={error} lang={lang} />
             )}
 
             <Button
@@ -113,9 +114,22 @@ export default function Login() {
             </Button>
           </form>
 
-          <p className="mt-6 text-center text-xs text-muted-foreground">
-            {t('login.footerNote')}
-          </p>
+          <div className="mt-6 pt-4 border-t border-border/50 flex flex-col items-center gap-2 text-center">
+            <p className="text-xs text-muted-foreground">
+              {t('login.footerNote')}
+            </p>
+            <a
+              href={SUPPORT_VIBER_URL}
+              className="inline-flex items-center gap-1.5 min-h-0 py-1 px-2.5 rounded-full text-xs font-medium text-[#7360F2] hover:bg-[#7360F2]/10 transition-colors"
+            >
+              <ViberIcon className="w-3.5 h-3.5" />
+              <span>
+                {lang === 'mm'
+                  ? `အကူအညီလိုပါက Viber · ${SUPPORT_PHONE_DISPLAY}`
+                  : `Need help? Support on Viber · ${SUPPORT_PHONE_DISPLAY}`}
+              </span>
+            </a>
+          </div>
         </div>
       </div>
       </div>
